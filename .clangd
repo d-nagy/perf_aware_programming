@@ -1,0 +1,6 @@
+CompileFlags:
+  Add: [-Wall, -Wextra, -Wpedantic, -std=c23]
+Diagnostics:
+  ClangTidy:
+    Add: [performance-*]
+    Remove: [readability-magic-numbers]

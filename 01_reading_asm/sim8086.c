@@ -1,0 +1,194 @@
+#include <assert.h>
+#include <stdio.h>
+
+typedef int i32;
+
+void print_usage() { printf("usage: ./sim8086 <16-BIT x86 BINARY>\n"); }
+
+typedef enum Reg {
+  // W bit = 0
+  AL = 0,
+  CL = 1,
+  DL = 2,
+  BL = 3,
+  AH = 4,
+  CH = 5,
+  DH = 6,
+  BH = 7,
+
+  // W bit = 1
+  AX = 8,
+  CX = 9,
+  DX = 10,
+  BX = 11,
+  SP = 12, // Stack Pointer
+  BP = 13, // Base Pointer
+  SI = 14, // Source Index
+  DI = 15, // Dest. Index
+} Reg;
+
+Reg get_reg_value(i32 reg, i32 w) {
+  { // assertions
+    assert(reg >= AL && "reg is too small");
+    assert(reg <= BH && "reg is too big");
+    assert((w == 0 || w == 1) && "w is not 0 or 1");
+  }
+  return (Reg)(reg + (w << 3));
+}
+
+const char *get_reg_name(Reg reg) {
+  switch (reg) {
+  case AL:
+    return "al";
+  case CL:
+    return "cl";
+  case DL:
+    return "dl";
+  case BL:
+    return "bl";
+  case AH:
+    return "ah";
+  case CH:
+    return "ch";
+  case DH:
+    return "dh";
+  case BH:
+    return "bh";
+  case AX:
+    return "ax";
+  case CX:
+    return "cx";
+  case DX:
+    return "dx";
+  case BX:
+    return "bx";
+  case SP:
+    return "sp";
+  case BP:
+    return "bp";
+  case SI:
+    return "si";
+  case DI:
+    return "di";
+  }
+  return "<INVALID_REGISTER>";
+}
+
+/// Get the next byte from the provided file or EOF, and print debug info
+/// to stderr if not EOF.
+i32 get_next_byte(FILE *fp, i32 *byte_index) {
+  i32 next_byte = fgetc(fp);
+  if (next_byte != EOF) {
+    fprintf(stderr, "byte %2d: 0b%08b (%#x)\n", (*byte_index)++, next_byte,
+            next_byte);
+  }
+  return next_byte;
+}
+
+typedef struct DecodeStatus {
+  i32 status_code;
+  char *msg;
+} DecodeStatus;
+
+DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
+                                                  i32 *byte_index) {
+  i32 d = curr_byte & 0b10;
+  i32 w = curr_byte & 0b01;
+  fprintf(stderr, "\td: %b, w: %b\n", d, w);
+
+  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
+    return (DecodeStatus){
+        1, "Reached EOF unexpectedly while decoding reg -> reg MOV."};
+  }
+
+  // the second byte is of the form | MOD | REG | R/M |
+  i32 mod = (curr_byte & 0b11000000) >> 6;
+  i32 reg_raw = (curr_byte & 0b00111000) >> 3;
+  i32 r_m = curr_byte & 0b00000111;
+
+  Reg reg = get_reg_value(reg_raw, w);
+  const char *reg_str = get_reg_name(reg);
+
+  fprintf(stderr, "\tmod: %02b (%#x), reg: %03b (%#x, %s), r/m: %03b (%#x)\n",
+          mod, mod, reg_raw, reg_raw, reg_str, r_m, r_m);
+
+  // MOD determines whether its a reg -> reg move or a move between a
+  // register and memory
+  switch (mod) {
+  case 0b11:
+    // reg->reg
+    // if D is 0 then REG is the source, otherwise it is the destination
+    Reg source, dest;
+    Reg r_m_reg = get_reg_value(r_m, w);
+    if (d) {
+      source = r_m_reg;
+      dest = reg;
+    } else {
+      source = reg;
+      dest = r_m_reg;
+    }
+    printf("mov %s, %s\n", get_reg_name(dest), get_reg_name(source));
+    break;
+  default:
+    return (DecodeStatus){
+        1, "Cannot yet decode MOV between a register and a memory address."};
+  }
+
+  return (DecodeStatus){0, NULL};
+}
+
+i32 main(int arg_count, char *args[]) {
+  if (arg_count < 2) {
+    print_usage();
+    return 1;
+  }
+
+  char *bin_filename = args[1];
+  fprintf(stderr, "Decoding %s ...\n", bin_filename);
+
+  FILE *fp;
+  fp = fopen(bin_filename, "rb");
+  if (fp == NULL) {
+    perror("Failed to open binary file");
+    return 1;
+  }
+
+  printf("bits 16\n\n");
+
+  // Decoding approach (approx):
+  //  - decode first byte to determine opcode, whether we have a second byte,
+  //    and how to read the second byte
+  //  - decode the second byte to determine instruction or know how to decode
+  //    further bytes
+  //  - decode remaining bytes
+  //
+  //  First we are just implementing decoding of register -> register MOV.
+
+  i32 curr_byte;
+  i32 byte_index = 0;
+  DecodeStatus decode_status;
+
+  while ((curr_byte = get_next_byte(fp, &byte_index)) != EOF) {
+    // LOOP INVARIANT:
+    //  - Top of loop always starts at a new instruction.
+
+    // matches reg -> reg mov
+    if (curr_byte >= 0b10001000 && curr_byte <= 0b10001011) {
+      decode_status =
+          decode_mov_reg_or_mem_to_or_from_reg(fp, curr_byte, &byte_index);
+    } else {
+      decode_status.msg = "Unrecognised instruction.";
+      decode_status.status_code = 1;
+    }
+
+    if (decode_status.status_code != 0) {
+      fprintf(stderr, "Decoding failure: %s\nExiting.\n", decode_status.msg);
+      break;
+    }
+  }
+
+  if (fp) {
+    fclose(fp);
+  }
+  return decode_status.status_code;
+}
