@@ -1,6 +1,8 @@
 #include <assert.h>
 #include <stdio.h>
 
+typedef unsigned char u8;
+typedef unsigned short u16;
 typedef int i32;
 
 void print_usage() { printf("usage: ./sim8086 <16-BIT x86 BINARY>\n"); }
@@ -27,13 +29,13 @@ typedef enum Reg {
   DI = 15, // Dest. Index
 } Reg;
 
-Reg get_reg_value(i32 reg, i32 w) {
+Reg get_reg_value(i32 reg_raw, i32 w) {
   { // assertions
-    assert(reg >= AL && "reg is too small");
-    assert(reg <= BH && "reg is too big");
+    assert(reg_raw >= AL && "reg is too small");
+    assert(reg_raw <= BH && "reg is too big");
     assert((w == 0 || w == 1) && "w is not 0 or 1");
   }
-  return (Reg)(reg + (w << 3));
+  return (Reg)(reg_raw + (w << 3));
 }
 
 const char *get_reg_name(Reg reg) {
@@ -92,6 +94,7 @@ typedef struct DecodeStatus {
 
 DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
                                                   i32 *byte_index) {
+  // First byte: 100010DW
   i32 d = curr_byte & 0b10;
   i32 w = curr_byte & 0b01;
   fprintf(stderr, "\td: %b, w: %b\n", d, w);
@@ -101,7 +104,7 @@ DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
         1, "Reached EOF unexpectedly while decoding reg -> reg MOV."};
   }
 
-  // the second byte is of the form | MOD | REG | R/M |
+  // Second byte: | MOD (2 bits) | REG (3 bits) | R/M (3 bits) |
   i32 mod = (curr_byte & 0b11000000) >> 6;
   i32 reg_raw = (curr_byte & 0b00111000) >> 3;
   i32 r_m = curr_byte & 0b00000111;
@@ -133,6 +136,42 @@ DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
     return (DecodeStatus){
         1, "Cannot yet decode MOV between a register and a memory address."};
   }
+
+  return (DecodeStatus){0, NULL};
+}
+
+DecodeStatus decode_mov_imm_to_reg(FILE *fp, i32 curr_byte, i32 *byte_index) {
+  // First byte: 1011W | REG (3 bits)
+  i32 w = (curr_byte & 0b1000) >> 3;
+  i32 reg_raw = (curr_byte & 0b0111);
+
+  Reg reg = get_reg_value(reg_raw, w);
+  const char *reg_str = get_reg_name(reg);
+  fprintf(stderr, "\tw: %b, reg: %03b (%#x, %s)\n", w, reg_raw, reg_raw,
+          reg_str);
+
+  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
+    return (DecodeStatus){
+        1, "Reached EOF unexpectedly while decoding immediate -> reg MOV."};
+  }
+  u8 imm_lo = (u8)(curr_byte & 0xFF);
+
+  // If w = 0 we are loading into an 8-bit register, so the second byte is the
+  // last byte to decode and represents the 8-bit immediate value.
+  if (!w) {
+    printf("mov %s, %hhu\n", reg_str, imm_lo);
+    return (DecodeStatus){0, NULL};
+  }
+
+  // If w = 1 we are loading into a 16-bit register, so there are two more bytes
+  // to decode: first the lower 8 bits of the 16-bit immediate value, then the
+  // upper 8 bits.
+  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
+    return (DecodeStatus){
+        1, "Reached EOF unexpectedly while decoding immediate -> reg MOV."};
+  }
+  u16 imm = (u16)((curr_byte << 8) + imm_lo);
+  printf("mov %s, %hu\n", reg_str, imm);
 
   return (DecodeStatus){0, NULL};
 }
@@ -176,6 +215,8 @@ i32 main(int arg_count, char *args[]) {
     if (curr_byte >= 0b10001000 && curr_byte <= 0b10001011) {
       decode_status =
           decode_mov_reg_or_mem_to_or_from_reg(fp, curr_byte, &byte_index);
+    } else if (curr_byte >= 0b10110000 && curr_byte <= 0b10111111) {
+      decode_status = decode_mov_imm_to_reg(fp, curr_byte, &byte_index);
     } else {
       decode_status.msg = "Unrecognised instruction.";
       decode_status.status_code = 1;
