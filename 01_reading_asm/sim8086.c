@@ -89,14 +89,18 @@ i32 get_next_byte(FILE *fp, i32 *byte_index) {
 
 typedef struct DecodeStatus {
   i32 status_code;
-  char *msg;
+  const char *msg;
 } DecodeStatus;
 
 DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
                                                   i32 *byte_index) {
   // First byte: 100010DW
-  i32 d = curr_byte & 0b10;
+  i32 d = (curr_byte & 0b10) >> 1;
   i32 w = curr_byte & 0b01;
+  { // assertions
+    assert((d == 0 || d == 1) && "d is not 0 or 1");
+    assert((w == 0 || w == 1) && "w is not 0 or 1");
+  }
   fprintf(stderr, "\td: %b, w: %b\n", d, w);
 
   if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
@@ -108,6 +112,14 @@ DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
   i32 mod = (curr_byte & 0b11000000) >> 6;
   i32 reg_raw = (curr_byte & 0b00111000) >> 3;
   i32 r_m = curr_byte & 0b00000111;
+  { // assertions
+    assert((mod >= 0) && "mod is negative");
+    assert((mod <= 0b11) && "mod is bigger than 2 bits");
+    assert((reg_raw >= 0) && "reg is negative");
+    assert((reg_raw <= 0b111) && "reg is bigger than 3 bits");
+    assert((r_m >= 0) && "r/m is negative");
+    assert((r_m <= 0b111) && "r/m is bigger than 3 bits");
+  }
 
   Reg reg = get_reg_value(reg_raw, w);
   const char *reg_str = get_reg_name(reg);
@@ -117,8 +129,7 @@ DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
 
   // MOD determines whether its a reg -> reg move or a move between a
   // register and memory
-  switch (mod) {
-  case 0b11:
+  if (mod == 0b11) {
     // reg->reg
     // if D is 0 then REG is the source, otherwise it is the destination
     Reg source, dest;
@@ -131,10 +142,83 @@ DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
       dest = r_m_reg;
     }
     printf("mov %s, %s\n", get_reg_name(dest), get_reg_name(source));
-    break;
-  default:
-    return (DecodeStatus){
-        1, "Cannot yet decode MOV between a register and a memory address."};
+    return (DecodeStatus){0, NULL};
+  }
+
+  // If a memory address is involved, we need to look at both R/M and MOD to
+  // figure out what to do.
+  const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
+                                "si",      "di",      "bp",      "bx"};
+  const char *e_addr_base = e_addr_bases[r_m];
+  fprintf(stderr, "\teffective address base: %s\n", e_addr_base);
+
+  if (mod == 0 && r_m != 0b110) {
+    // no displacement
+    if (d) {
+      printf("mov %s, [%s]\n", reg_str, e_addr_base);
+    } else {
+      printf("mov [%s], %s\n", e_addr_base, reg_str);
+    }
+    return (DecodeStatus){0, NULL};
+  }
+
+  const char *unexpected_eof_msgs[] = {
+      "Reached EOF unexpectedly while decoding mem (direct addr.) -> reg MOV.",
+      "Reached EOF unexpectedly while decoding reg -> mem (direct addr.) MOV.",
+      "Reached EOF unexpectedly while decoding mem (+ 8-bit disp.) -> reg MOV.",
+      "Reached EOF unexpectedly while decoding reg -> mem (+ 8-bit disp.) MOV.",
+      "Reached EOF unexpectedly while decoding mem (+ 16-bit disp.) -> reg "
+      "MOV.",
+      "Reached EOF unexpectedly while decoding reg -> mem (+ 16-bit disp.) "
+      "MOV.",
+  };
+
+  // Now we need to read at least one more byte
+  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
+    const char *err_msg = unexpected_eof_msgs[mod + d];
+    return (DecodeStatus){1, err_msg};
+  }
+  u8 disp_lo = (u8)(curr_byte & 0xFF);
+
+  if (mod == 1) {
+    // 8-bit displacement
+    if (disp_lo > 0) {
+      if (d) {
+        printf("mov %s, [%s + %hhu]\n", reg_str, e_addr_base, disp_lo);
+      } else {
+        printf("mov [%s + %hhu], %s\n", e_addr_base, disp_lo, reg_str);
+      }
+    } else { // this is for the case of R/M = 110 (BP)
+      if (d) {
+        printf("mov %s, [%s]\n", reg_str, e_addr_base);
+      } else {
+        printf("mov [%s], %s\n", e_addr_base, reg_str);
+      }
+    }
+    return (DecodeStatus){0, NULL};
+  }
+
+  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
+    const char *err_msg = unexpected_eof_msgs[mod + d];
+    return (DecodeStatus){1, err_msg};
+  }
+  u16 disp = (u16)((curr_byte << 8) + disp_lo);
+
+  if (mod == 0) {
+    // special case where R/M = 110 so we use direct memory addressing
+    assert((r_m == 0b110) && "r/m not 0b110, should have returned earlier");
+    if (d) {
+      printf("mov %s, [%hu]\n", reg_str, disp);
+    } else {
+      printf("mov [%hu], %s\n", disp, reg_str);
+    }
+  } else {
+    assert((mod == 2) && "mod not 0b11, should have returned earlier");
+    if (d) {
+      printf("mov %s, [%s + %hu]\n", reg_str, e_addr_base, disp);
+    } else {
+      printf("mov [%s + %hu], %s\n", e_addr_base, disp, reg_str);
+    }
   }
 
   return (DecodeStatus){0, NULL};
