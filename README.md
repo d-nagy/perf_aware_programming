@@ -1,6 +1,6 @@
 # Performance-Aware Programming
 
-My work through Casey Muratori's [Performance-Aware Programming](https://www.computerenhance.com) course.
+My work through Casey Muratori's [Performance-Aware Programming](https://www.computerenhance.com/p/table-of-contents) course.
 
 ## Listings
 
