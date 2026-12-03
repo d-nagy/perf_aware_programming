@@ -14,3 +14,6 @@ bin/
 *.pdf
 haversine_problem/*.json
 
+
+# Casey Muratori's listings (copyrighted; download from his repo)
+01_reading_asm/listing_*.asm
