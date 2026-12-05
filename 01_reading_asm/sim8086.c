@@ -1,9 +1,16 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef unsigned char u8;
+typedef signed char i8;
+
 typedef unsigned short u16;
+
+typedef unsigned int u32;
 typedef int i32;
+
+typedef bool bit;
 
 void print_usage() { printf("usage: ./sim8086 <16-BIT x86 BINARY>\n"); }
 
@@ -29,7 +36,7 @@ typedef enum Reg {
   DI = 15, // Dest. Index
 } Reg;
 
-Reg get_reg_value(i32 reg_raw, i32 w) {
+Reg get_reg_value(u8 reg_raw, bit w) {
   { // assertions
     assert(reg_raw >= AL && "reg is too small");
     assert(reg_raw <= BH && "reg is too big");
@@ -76,188 +83,220 @@ const char *get_reg_name(Reg reg) {
   return "<INVALID_REGISTER>";
 }
 
-/// Get the next byte from the provided file or EOF, and print debug info
-/// to stderr if not EOF.
-i32 get_next_byte(FILE *fp, i32 *byte_index) {
+typedef struct RegMemFieldInfo {
+  const char *str;
+  bool is_reg;
+  bool direct_address;
+  u8 disp_bytes;
+} RegMemFieldInfo;
+
+RegMemFieldInfo decode_reg_mem_field(u8 mod, u8 r_m, bit w) {
+  RegMemFieldInfo result = {
+      .is_reg = false,
+      .disp_bytes = 0,
+      .direct_address = false,
+  };
+
+  if (mod == 0b11) {
+    result.str = get_reg_name(get_reg_value(r_m, w));
+    result.is_reg = true;
+    return result;
+  }
+
+  if (mod == 0b00 && r_m == 0b110) {
+    result.str = "";
+    result.disp_bytes = 2;
+    result.direct_address = true;
+    return result;
+  }
+
+  const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
+                                "si",      "di",      "bp",      "bx"};
+  result.str = e_addr_bases[r_m];
+  result.disp_bytes = mod;
+  return result;
+}
+
+i32 get_next_byte_or_eof(FILE *fp, u32 *byte_index) {
   i32 next_byte = fgetc(fp);
   if (next_byte != EOF) {
-    fprintf(stderr, "byte %2d: 0b%08b (%#x)\n", (*byte_index)++, next_byte,
-            next_byte);
+    fprintf(stderr, "byte %2u: 0b%08b (%#x, %d)\n", (*byte_index)++,
+            (u8)next_byte, (u8)next_byte, next_byte);
   }
   return next_byte;
 }
 
-typedef struct DecodeStatus {
-  i32 status_code;
-  const char *msg;
-} DecodeStatus;
-
-DecodeStatus decode_mov_reg_or_mem_to_or_from_reg(FILE *fp, i32 curr_byte,
-                                                  i32 *byte_index) {
-  // First byte: 100010DW
-  i32 d = (curr_byte & 0b10) >> 1;
-  i32 w = curr_byte & 0b01;
-  { // assertions
-    assert((d == 0 || d == 1) && "d is not 0 or 1");
-    assert((w == 0 || w == 1) && "w is not 0 or 1");
+u8 get_next_byte(FILE *fp, u32 *byte_index, const char *decode_desc) {
+  assert((decode_desc != NULL) && "null string passed to get_next_byte");
+  i32 next_byte = get_next_byte_or_eof(fp, byte_index);
+  if (next_byte == EOF) {
+    fprintf(stderr, "Unexpected EOF while decoding %s. \nExiting.\n",
+            decode_desc);
+    exit(1);
   }
-  fprintf(stderr, "\td: %b, w: %b\n", d, w);
+  return (u8)next_byte;
+}
 
-  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
-    return (DecodeStatus){
-        1, "Reached EOF unexpectedly while decoding reg -> reg MOV."};
+u16 get_next_word(FILE *fp, u32 *byte_index, const char *decode_desc) {
+  u16 result = get_next_byte(fp, byte_index, decode_desc);
+  result += ((u16)(get_next_byte(fp, byte_index, decode_desc))) << 8;
+  return result;
+}
+
+void decode_mov(FILE *fp, u8 curr_byte, u32 *byte_index) {
+  bit d, w;
+  u8 mod, reg_raw, r_m;
+  Reg reg;
+  const char *reg_str;
+  RegMemFieldInfo r_m_encoding;
+  u8 immediate_bytes = 0;
+
+  if (curr_byte >= 0x88 && curr_byte <= 0x8B) {
+    // mod reg r/m:
+    //    reg/mem -> reg
+    // or reg     -> reg/mem
+    immediate_bytes = 0;
+    d = (curr_byte & 0b10) >> 1;
+    w = curr_byte & 0b01;
+    fprintf(stderr, "\td: %b, w: %b\n", d, w);
+  } else if (curr_byte >= 0xC6 && curr_byte <= 0xC7) {
+    // mod 000 r/m:
+    //    imm -> mem
+    //
+    // NOTE: "mod" and "r/m" suggest this could operate on registers, but in
+    // practice, there is a shorter instruction encoding for that so this
+    // opcode only moves into memory.
+    w = curr_byte & 0b01;
+    fprintf(stderr, "\tw: %b\n", w);
+    immediate_bytes = (u8)w + 1;
   }
+
+  const char *decode_desc = "reg -> reg MOV";
+  curr_byte = get_next_byte(fp, byte_index, decode_desc);
 
   // Second byte: | MOD (2 bits) | REG (3 bits) | R/M (3 bits) |
-  i32 mod = (curr_byte & 0b11000000) >> 6;
-  i32 reg_raw = (curr_byte & 0b00111000) >> 3;
-  i32 r_m = curr_byte & 0b00000111;
+  mod = (u8)(curr_byte & 0b11000000) >> 6;
+  reg_raw = (u8)(curr_byte & 0b00111000) >> 3;
+  r_m = (u8)(curr_byte & 0b00000111);
   { // assertions
-    assert((mod >= 0) && "mod is negative");
     assert((mod <= 0b11) && "mod is bigger than 2 bits");
-    assert((reg_raw >= 0) && "reg is negative");
     assert((reg_raw <= 0b111) && "reg is bigger than 3 bits");
-    assert((r_m >= 0) && "r/m is negative");
     assert((r_m <= 0b111) && "r/m is bigger than 3 bits");
   }
 
-  Reg reg = get_reg_value(reg_raw, w);
-  const char *reg_str = get_reg_name(reg);
+  reg = get_reg_value(reg_raw, w);
+  reg_str = get_reg_name(reg);
 
   fprintf(stderr, "\tmod: %02b (%#x), reg: %03b (%#x, %s), r/m: %03b (%#x)\n",
           mod, mod, reg_raw, reg_raw, reg_str, r_m, r_m);
 
-  // MOD determines whether its a reg -> reg move or a move between a
-  // register and memory
-  if (mod == 0b11) {
-    // reg->reg
-    // if D is 0 then REG is the source, otherwise it is the destination
-    Reg source, dest;
-    Reg r_m_reg = get_reg_value(r_m, w);
+  r_m_encoding = decode_reg_mem_field(mod, r_m, w);
+
+  if (r_m_encoding.is_reg) {
+    // if D is 1 then REG is the destination, otherwise it is the source
     if (d) {
-      source = r_m_reg;
-      dest = reg;
+      printf("mov %s, %s\n", reg_str, r_m_encoding.str);
     } else {
-      source = reg;
-      dest = r_m_reg;
+      printf("mov %s, %s\n", r_m_encoding.str, reg_str);
     }
-    printf("mov %s, %s\n", get_reg_name(dest), get_reg_name(source));
-    return (DecodeStatus){0, NULL};
+    return;
   }
 
-  // If a memory address is involved, we need to look at both R/M and MOD to
-  // figure out what to do.
-  const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
-                                "si",      "di",      "bp",      "bx"};
-  const char *e_addr_base = e_addr_bases[r_m];
-  fprintf(stderr, "\teffective address base: %s\n", e_addr_base);
-
-  if (mod == 0 && r_m != 0b110) {
-    // no displacement
-    if (d) {
-      printf("mov %s, [%s]\n", reg_str, e_addr_base);
-    } else {
-      printf("mov [%s], %s\n", e_addr_base, reg_str);
-    }
-    return (DecodeStatus){0, NULL};
-  }
-
-  const char *unexpected_eof_msgs[] = {
-      "Reached EOF unexpectedly while decoding mem (direct addr.) -> reg MOV.",
-      "Reached EOF unexpectedly while decoding reg -> mem (direct addr.) MOV.",
-      "Reached EOF unexpectedly while decoding mem (+ 8-bit disp.) -> reg MOV.",
-      "Reached EOF unexpectedly while decoding reg -> mem (+ 8-bit disp.) MOV.",
-      "Reached EOF unexpectedly while decoding mem (+ 16-bit disp.) -> reg "
-      "MOV.",
-      "Reached EOF unexpectedly while decoding reg -> mem (+ 16-bit disp.) "
-      "MOV.",
+  const char *decode_descriptions[] = {
+      "mem (direct addr) -> reg MOV",   "reg -> mem (direct addr) MOV",
+      "mem (+ 8-bit disp) -> reg MOV",  "reg -> mem (+ 8-bit disp) MOV",
+      "mem (+ 16-bit disp) -> reg MOV", "reg -> mem (+ 16-bit disp) MOV",
   };
 
-  // Now we need to read at least one more byte
-  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
-    const char *err_msg = unexpected_eof_msgs[mod + d];
-    return (DecodeStatus){1, err_msg};
-  }
-  u8 disp_lo = (u8)(curr_byte & 0xFF);
-
-  if (mod == 1) {
-    // 8-bit displacement
-    if (disp_lo > 0) {
-      if (d) {
-        printf("mov %s, [%s + %hhu]\n", reg_str, e_addr_base, disp_lo);
-      } else {
-        printf("mov [%s + %hhu], %s\n", e_addr_base, disp_lo, reg_str);
-      }
-    } else { // this is for the case of R/M = 110 (BP)
-      if (d) {
-        printf("mov %s, [%s]\n", reg_str, e_addr_base);
-      } else {
-        printf("mov [%s], %s\n", e_addr_base, reg_str);
-      }
-    }
-    return (DecodeStatus){0, NULL};
+  u16 disp = 0;
+  if (r_m_encoding.disp_bytes == 1) {
+    u8 disp_lo = get_next_byte(fp, byte_index, decode_descriptions[mod + d]);
+    disp = (u16)((i8)disp_lo); // sign extend to 16 bits: use (i8) to get sign
+  } else if (r_m_encoding.disp_bytes == 2) {
+    disp = get_next_word(fp, byte_index, decode_descriptions[mod + d]);
   }
 
-  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
-    const char *err_msg = unexpected_eof_msgs[mod + d];
-    return (DecodeStatus){1, err_msg};
-  }
-  u16 disp = (u16)((curr_byte << 8) + disp_lo);
-
-  if (mod == 0) {
-    // special case where R/M = 110 so we use direct memory addressing
-    assert((r_m == 0b110) && "r/m not 0b110, should have returned earlier");
-    if (d) {
-      printf("mov %s, [%hu]\n", reg_str, disp);
-    } else {
-      printf("mov [%hu], %s\n", disp, reg_str);
-    }
+  char eaddr_str[32];
+  if ((r_m_encoding.disp_bytes == 0) ||
+      ((r_m_encoding.disp_bytes == 1) && (disp == 0))) {
+    snprintf(eaddr_str, 31, "[%s]", r_m_encoding.str);
+  } else if (r_m_encoding.direct_address) {
+    snprintf(eaddr_str, 31, "[%hu]", disp);
   } else {
-    assert((mod == 2) && "mod not 0b11, should have returned earlier");
-    if (d) {
-      printf("mov %s, [%s + %hu]\n", reg_str, e_addr_base, disp);
-    } else {
-      printf("mov [%s + %hu], %s\n", e_addr_base, disp, reg_str);
-    }
+    snprintf(eaddr_str, 31, "[%s + %hu]", r_m_encoding.str, disp);
   }
 
-  return (DecodeStatus){0, NULL};
+  if (immediate_bytes == 0) {
+    if (d) {
+      printf("mov %s, %s\n", reg_str, eaddr_str);
+    } else {
+      printf("mov %s, %s\n", eaddr_str, reg_str);
+    }
+    return;
+  }
+
+  u16 immediate = 0;
+  const char *size_str;
+
+  switch (immediate_bytes) {
+  case 1:
+    immediate = (u16)get_next_byte(fp, byte_index, "imm8 -> mem MOV");
+    size_str = "byte";
+    break;
+  case 2:
+    immediate = get_next_word(fp, byte_index, "imm16 -> mem MOV");
+    size_str = "word";
+    break;
+  }
+
+  printf("mov %s, %s %hu\n", eaddr_str, size_str, immediate);
+  return;
 }
 
-DecodeStatus decode_mov_imm_to_reg(FILE *fp, i32 curr_byte, i32 *byte_index) {
+void decode_mov_imm_to_reg(FILE *fp, u8 curr_byte, u32 *byte_index) {
   // First byte: 1011W | REG (3 bits)
-  i32 w = (curr_byte & 0b1000) >> 3;
-  i32 reg_raw = (curr_byte & 0b0111);
+  bit w = (curr_byte & 0b1000) >> 3;
+  u8 reg_raw = (u8)(curr_byte & 0b0111);
 
   Reg reg = get_reg_value(reg_raw, w);
   const char *reg_str = get_reg_name(reg);
   fprintf(stderr, "\tw: %b, reg: %03b (%#x, %s)\n", w, reg_raw, reg_raw,
           reg_str);
 
-  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
-    return (DecodeStatus){
-        1, "Reached EOF unexpectedly while decoding immediate -> reg MOV."};
-  }
-  u8 imm_lo = (u8)(curr_byte & 0xFF);
-
-  // If w = 0 we are loading into an 8-bit register, so the second byte is the
-  // last byte to decode and represents the 8-bit immediate value.
-  if (!w) {
-    printf("mov %s, %hhu\n", reg_str, imm_lo);
-    return (DecodeStatus){0, NULL};
+  u16 immediate = 0;
+  if (w == 0) {
+    immediate = (u16)get_next_byte(fp, byte_index, "imm8 -> reg MOV");
+  } else if (w == 1) {
+    immediate = get_next_word(fp, byte_index, "imm16 -> reg MOV");
   }
 
-  // If w = 1 we are loading into a 16-bit register, so there are two more bytes
-  // to decode: first the lower 8 bits of the 16-bit immediate value, then the
-  // upper 8 bits.
-  if ((curr_byte = get_next_byte(fp, byte_index)) == EOF) {
-    return (DecodeStatus){
-        1, "Reached EOF unexpectedly while decoding immediate -> reg MOV."};
-  }
-  u16 imm = (u16)((curr_byte << 8) + imm_lo);
-  printf("mov %s, %hu\n", reg_str, imm);
+  printf("mov %s, %hu\n", reg_str, immediate);
 
-  return (DecodeStatus){0, NULL};
+  return;
+}
+
+void decode_mov_between_mem_and_acc(FILE *fp, u8 curr_byte, u32 *byte_index) {
+  bool acc_to_mem = (curr_byte & 0b10) >> 1;
+  bit w = curr_byte & 0b01;
+
+  const char *acc = w ? "ax" : "al";
+  const char *decode_descriptions[] = {"mem -> acc MOV", "acc -> mem MOV"};
+  const char *decode_desc = decode_descriptions[acc_to_mem];
+
+  u16 addr = 0;
+  if (w == 0) {
+    addr = (u16)get_next_byte(fp, byte_index, decode_desc);
+  } else if (w == 1) {
+    addr = get_next_word(fp, byte_index, decode_desc);
+  }
+
+  if (acc_to_mem) {
+    printf("mov [%hu], %s\n", addr, acc);
+  } else {
+    printf("mov %s, [%hu]\n", acc, addr);
+  }
+
+  return;
 }
 
 i32 main(int arg_count, char *args[]) {
@@ -284,30 +323,28 @@ i32 main(int arg_count, char *args[]) {
   //  - decode the second byte to determine instruction or know how to decode
   //    further bytes
   //  - decode remaining bytes
-  //
-  //  First we are just implementing decoding of register -> register MOV.
 
-  i32 curr_byte;
-  i32 byte_index = 0;
-  DecodeStatus decode_status;
+  i32 curr_byte_or_eof;
+  u8 curr_byte;
+  u32 byte_index = 0;
+  i32 exit_status = 0;
 
-  while ((curr_byte = get_next_byte(fp, &byte_index)) != EOF) {
+  while ((curr_byte_or_eof = get_next_byte_or_eof(fp, &byte_index)) != EOF) {
+    curr_byte = (u8)curr_byte_or_eof;
+
     // LOOP INVARIANT:
     //  - Top of loop always starts at a new instruction.
 
-    // matches reg -> reg mov
-    if (curr_byte >= 0b10001000 && curr_byte <= 0b10001011) {
-      decode_status =
-          decode_mov_reg_or_mem_to_or_from_reg(fp, curr_byte, &byte_index);
-    } else if (curr_byte >= 0b10110000 && curr_byte <= 0b10111111) {
-      decode_status = decode_mov_imm_to_reg(fp, curr_byte, &byte_index);
+    if ((curr_byte >= 0x88 && curr_byte <= 0x8B) ||
+        (curr_byte >= 0xC6 && curr_byte <= 0xC7)) {
+      decode_mov(fp, curr_byte, &byte_index);
+    } else if (curr_byte >= 0xB0 && curr_byte <= 0xBF) {
+      decode_mov_imm_to_reg(fp, curr_byte, &byte_index);
+    } else if (curr_byte >= 0xA0 && curr_byte <= 0xA3) {
+      decode_mov_between_mem_and_acc(fp, curr_byte, &byte_index);
     } else {
-      decode_status.msg = "Unrecognised instruction.";
-      decode_status.status_code = 1;
-    }
-
-    if (decode_status.status_code != 0) {
-      fprintf(stderr, "Decoding failure: %s\nExiting.\n", decode_status.msg);
+      fprintf(stderr, "Unrecognised instruction\nExiting.\n");
+      exit_status = 1;
       break;
     }
   }
@@ -315,5 +352,5 @@ i32 main(int arg_count, char *args[]) {
   if (fp) {
     fclose(fp);
   }
-  return decode_status.status_code;
+  return exit_status;
 }

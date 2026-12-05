@@ -4,5 +4,5 @@ source=${1:-"./sim8086.c"}
 binary=${2:-"./sim8086"}
 
 cmd="clang -Wall -Wextra -Wpedantic -std=c23 -g -o $binary $source"
-echo Running: $cmd
+echo Running: "$cmd"
 $cmd
