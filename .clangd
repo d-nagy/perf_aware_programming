@@ -1,5 +1,5 @@
 CompileFlags:
-  Add: [-Wall, -Wextra, -Wpedantic, -std=c23]
+  Add: [-Wall, -Wextra, -Wpedantic, -Wconversion, -std=c23]
 Diagnostics:
   ClangTidy:
     Add: [performance-*]
