@@ -100,9 +100,18 @@ const char *get_reg_str(Reg reg) {
 
 typedef enum Mnemonic {
   _NO_MNEMONIC = -1,
-  ADD,
-  SUB,
-  CMP,
+
+  // ADD/OR/ADC/SBB/AND/SUB/XOR/CMP are numbered by their "code" in imm ->
+  // reg/mem instructions
+  ADD = 0,
+  OR = 1,
+  ADC = 2,
+  SBB = 3,
+  AND = 4,
+  SUB = 5,
+  XOR = 6,
+  CMP = 7,
+
   MOV,
   _IMMED = -2, // placeholder that is resolved with second instruction byte
 } Mnemonic;
@@ -111,10 +120,20 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   switch (mnemonic) {
   case ADD:
     return "add";
+  case ADC:
+    return "adc";
   case SUB:
     return "sub";
+  case SBB:
+    return "sbb";
   case CMP:
     return "cmp";
+  case AND:
+    return "and";
+  case OR:
+    return "or";
+  case XOR:
+    return "xor";
   case MOV:
     return "mov";
   case _IMMED:
@@ -320,27 +339,6 @@ u16 get_next_word(FILE *fp, u32 *byte_index, const char *decode_desc) {
   return result;
 }
 
-Mnemonic resolve_immediate_instruction_mnemonic(u8 second_byte) {
-  u8 op_bits = (second_byte & 0b00111000) >> 3;
-  switch (op_bits) {
-  case 0:
-    return ADD;
-  case 1:
-  // case 2:
-  // case 3:
-  // case 4:
-  case 5:
-    return SUB;
-  // case 6:
-  case 7:
-    return CMP;
-  }
-
-  fprintf(stderr, "Something went horribly wrong trying to get the mnemonic "
-                  "for an immediate instruction.\n");
-  exit(1);
-}
-
 u16 extract_bits(u16 all_bits, u8 num_bits, u8 start_pos) {
   assert(num_bits > 0);
   assert((start_pos + num_bits - 1) < 16);
@@ -362,7 +360,8 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
 
   bool immed_instruction = instruction->mnemonic == _IMMED;
   if (immed_instruction) {
-    instruction->mnemonic = resolve_immediate_instruction_mnemonic(second_byte);
+    u8 op_bits = (second_byte & 0b00111000) >> 3;
+    instruction->mnemonic = (Mnemonic)op_bits;
 
     // Set dest to mem by default: we'll override it if we realise it should be
     // a register denoted by r/m
@@ -524,6 +523,16 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction) {
   } // "else" case is for e.g. MOV acc <-> mem
 }
 
+// Helper function for common arithmetic imm -> accumulator instructions
+void set_arithmetic_imm_to_acc_settings(Instruction *instruction) {
+  instruction->field_values.reg = _ACC;
+  instruction->needs_immediate = true;
+  instruction->source = instruction->operands.imm;
+  instruction->dest = instruction->operands.reg;
+  instruction->field_positions.d_pos = -1;
+  instruction->field_positions.reg_pos = -1;
+}
+
 void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
                Instruction *instruction) {
   u8 hi = (first_byte & 0xF0) >> 4;
@@ -532,24 +541,15 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
   FieldStartPositions *field_positions = &(instruction->field_positions);
   FieldValues *field_values = &(instruction->field_values);
 
-  bool recognised = false;
-
   switch (hi) {
   case 0:
     if (lo < 6) {
       instruction->mnemonic = ADD;
       if (lo >= 4) {
-        // immediate -> accumulator
-        field_values->reg = _ACC;
-        instruction->needs_immediate = true;
-        instruction->source = instruction->operands.imm;
-        instruction->dest = instruction->operands.reg;
-        field_positions->d_pos = -1;
-        field_positions->reg_pos = -1;
+        set_arithmetic_imm_to_acc_settings(instruction);
       } else {
         instruction->has_mod_rm = true;
       }
-      recognised = true;
     }
     break;
   // case 1:
@@ -557,34 +557,20 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
     if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = SUB;
       if (lo >= 0xC) {
-        // immediate -> accumulator
-        field_values->reg = _ACC;
-        instruction->needs_immediate = true;
-        instruction->source = instruction->operands.imm;
-        instruction->dest = instruction->operands.reg;
-        field_positions->d_pos = -1;
-        field_positions->reg_pos = -1;
+        set_arithmetic_imm_to_acc_settings(instruction);
       } else {
         instruction->has_mod_rm = true;
       }
-      recognised = true;
     }
     break;
   case 3:
     if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = CMP;
       if (lo >= 0xC) {
-        // immediate -> accumulator
-        field_values->reg = _ACC;
-        instruction->needs_immediate = true;
-        instruction->source = instruction->operands.imm;
-        instruction->dest = instruction->operands.reg;
-        field_positions->d_pos = -1;
-        field_positions->reg_pos = -1;
+        set_arithmetic_imm_to_acc_settings(instruction);
       } else {
         instruction->has_mod_rm = true;
       }
-      recognised = true;
     }
     break;
   // case 4:
@@ -600,11 +586,9 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->s_pos = 1;
       field_positions->reg_pos = -1;
-      recognised = true;
     } else if (lo >= 8 && lo < 0xD) {
       instruction->mnemonic = MOV;
       instruction->has_mod_rm = true;
-      recognised = true;
     }
     break;
   // case 9:
@@ -624,7 +608,6 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
         instruction->source = instruction->operands.reg;
         instruction->dest = instruction->operands.mem;
       }
-      recognised = true;
     }
     break;
   case 0xB:
@@ -636,7 +619,6 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
     field_positions->w_pos = 3;
     field_positions->d_pos = -1;
     field_positions->reg_pos = 0;
-    recognised = true;
     break;
   case 0xC:
     if (lo == 6 || lo == 7) {
@@ -648,7 +630,6 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->has_mod_rm = true;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
-      recognised = true;
     }
     break;
     // case 0xD:
@@ -656,7 +637,7 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
     // case 0xF:
   }
 
-  if (!recognised) {
+  if (instruction->mnemonic == _NO_MNEMONIC) {
     fprintf(
         stderr,
         "Unrecognised first byte of instruction: 0b%08b (%#x,%hhu)\nExiting.\n",
@@ -737,11 +718,6 @@ void decode_op(FILE *fp, u32 *byte_index, u8 first_byte,
   // mod and r/m are always together
   if (instruction->has_mod_rm) {
     decode_mod_rm(second_byte, instruction);
-  }
-
-  if (instruction->mnemonic == _IMMED) {
-    // Second byte is mod, <op bits>, r/m
-    instruction->mnemonic = resolve_immediate_instruction_mnemonic(second_byte);
   }
 }
 
