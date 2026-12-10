@@ -134,6 +134,9 @@ typedef enum Mnemonic {
   IN,
   OUT,
   XLAT,
+  LEA,
+  LDS,
+  LES,
 
   _IMMED = -2, // placeholder that is resolved with second instruction byte
   _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
@@ -189,6 +192,12 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
     return "out";
   case XLAT:
     return "xlat";
+  case LEA:
+    return "lea";
+  case LDS:
+    return "lds";
+  case LES:
+    return "les";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
   case _GRP2:
@@ -553,7 +562,9 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
     snprintf(operands->reg, 16, "%s", get_reg_str(field_values->reg));
   }
 
-  if (instruction->num_operands == 1 && instruction->dest == operands->reg) {
+  if (instruction->num_operands == 1 &&
+      (instruction->dest == &operands->reg[0] ||
+       instruction->dest == &field_values->rm_str[0])) {
     return;
   }
 
@@ -594,10 +605,12 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
     break;
   }
 
-  bool source_is_imm = instruction->source == operands->imm;
+  bool source_is_imm = instruction->source == &operands->imm[0];
+  bool dest_is_imm = instruction->dest == &operands->imm[0];
+  bool source_or_dest_is_imm = source_is_imm || dest_is_imm;
 
   // Case 6: imm -> reg
-  if (source_is_imm && instruction->dest != operands->mem) {
+  if (source_is_imm && instruction->dest != &operands->mem[0]) {
     snprintf(operands->imm, 31, "%hu", field_values->imm);
     return;
   }
@@ -635,17 +648,18 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
   default:
     snprintf(operands->mem, 31, "%s", addr_str);
     // dest can be imm for OUT instructions
-    if (source_is_imm || instruction->dest == operands->imm) {
+    if (source_or_dest_is_imm) {
       snprintf(operands->imm, 31, "%hu", field_values->imm);
     }
   }
 
-  if (instruction->num_operands == 1 && instruction->dest == operands->mem) {
+  if (instruction->num_operands == 1 &&
+      instruction->dest == &operands->mem[0]) {
     return;
   }
 
   // Cases 2-5 are reg <-> mem
-  if (instruction->field_positions.d_pos >= 0) {
+  if (!source_or_dest_is_imm) {
     // if D is 1 then REG is the destination, otherwise it is the source
     if (field_values->d) {
       instruction->dest = operands->reg;
@@ -654,7 +668,11 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
       instruction->dest = operands->mem;
       instruction->source = operands->reg;
     }
-  } // "else" case is for e.g. MOV acc <-> mem
+  }
+
+  // TODO: should actually try and check that:
+  // a) dest and source point to something (based on the number of operands)
+  // b) the things they point to are not empty
 }
 
 // Helper function for common arithmetic imm -> accumulator instructions
@@ -791,6 +809,13 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     } else if (lo >= 8 && lo < 0xD) {
       instruction->mnemonic = MOV;
       instruction->has_mod_rm = true;
+    } else if (lo == 0xD) {
+      instruction->mnemonic = LEA;
+      instruction->has_mod_rm = true;
+      field_positions->w_pos = -1;
+      field_positions->d_pos = -1;
+      field_values->w = 1; // no W bit, but lea only operates on 16-bit values
+      field_values->d = 1; // no D bit, but lea only loads into registers
     } else if (lo == 0xF) {
       instruction->mnemonic = POP;
       instruction->num_operands = 1;
@@ -821,13 +846,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->direct_addressing = true;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
-      if (lo < 2) {
-        instruction->source = instruction->operands.mem;
-        instruction->dest = instruction->operands.reg;
-      } else {
-        instruction->source = instruction->operands.reg;
-        instruction->dest = instruction->operands.mem;
-      }
+      field_values->d = (lo < 2) ? 1 : 0;
     }
     break;
   case 0xB:
@@ -841,7 +860,14 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     field_positions->reg_pos = 0;
     break;
   case 0xC:
-    if (lo == 6 || lo == 7) {
+    if (lo == 4 || lo == 5) {
+      instruction->mnemonic = (lo == 4) ? LES : LDS;
+      instruction->has_mod_rm = true;
+      field_positions->w_pos = -1;
+      field_positions->d_pos = -1;
+      field_values->w = 1; // no W bit, but lea only operates on 16-bit values
+      field_values->d = 1; // no D bit, but lea only loads into registers
+    } else if (lo == 6 || lo == 7) {
       // immediate -> mem
       instruction->mnemonic = MOV;
       instruction->needs_immediate = true;
@@ -877,6 +903,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->reg_pos = -1;
       if (lo >= 0xC) {
         field_values->rm_str = get_reg_str(DX);
+        instruction->reg_mode = 1;
       } else {
         instruction->imm_bytes = 1;
       }
