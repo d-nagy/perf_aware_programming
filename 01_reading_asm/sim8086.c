@@ -133,6 +133,7 @@ typedef enum Mnemonic {
   XCHG,
   IN,
   OUT,
+  XLAT,
 
   _IMMED = -2, // placeholder that is resolved with second instruction byte
   _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
@@ -186,6 +187,8 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
     return "in";
   case OUT:
     return "out";
+  case XLAT:
+    return "xlat";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
   case _GRP2:
@@ -410,13 +413,25 @@ void fprint_instruction_debug(FILE *__restrict __stream,
 
 void snprint_instruction_asm(char *__restrict __s, size_t __maxlen,
                              Instruction *instruction) {
-  if (instruction->num_operands == 1) {
+  switch (instruction->num_operands) {
+  case 0:
+    snprintf(__s, __maxlen, "%s", get_mnemonic_str(instruction->mnemonic));
+    return;
+  case 1:
     snprintf(__s, __maxlen, "%s %s", get_mnemonic_str(instruction->mnemonic),
              instruction->dest);
     return;
+  case 2:
+    snprintf(__s, __maxlen, "%s %s, %s",
+             get_mnemonic_str(instruction->mnemonic), instruction->dest,
+             instruction->source);
+    return;
   }
-  snprintf(__s, __maxlen, "%s %s, %s", get_mnemonic_str(instruction->mnemonic),
-           instruction->dest, instruction->source);
+  fprintf(stderr,
+          "Can't write ASM for instruction; invalid number of operands: "
+          "%d.\nExiting.\n",
+          instruction->num_operands);
+  exit(1);
 }
 
 // TODO: stop with this nonsense. Lets read the entire file into memory.
@@ -838,15 +853,21 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->reg_pos = -1;
     }
     break;
-    // case 0xD:
+  case 0xD:
+    if (lo == 7) {
+      instruction->mnemonic = XLAT;
+      instruction->num_operands = 0;
+      return;
+    }
+    break;
   case 0xE:
     if (lo <= 3) {
       // conditional jumps
       instruction->mnemonic = (Mnemonic)first_byte;
       instruction->conditional_jump = true;
       instruction->num_operands = 1;
-      // These instructions have no fields and just a single operand, so return
-      // directly
+      // These instructions have no fields and just a single operand, so
+      // return directly
       return;
     }
     u8 lo_mod8 = lo % 8;
@@ -888,10 +909,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   }
 
   if (instruction->mnemonic == _NO_MNEMONIC) {
-    fprintf(
-        stderr,
-        "Unrecognised first byte of instruction: 0b%08b (%#x,%hhu)\nExiting.\n",
-        first_byte, first_byte, first_byte);
+    fprintf(stderr,
+            "Unrecognised first byte of instruction: 0b%08b "
+            "(%#x,%hhu)\nExiting.\n",
+            first_byte, first_byte, first_byte);
     exit(1);
   }
 
@@ -1052,9 +1073,11 @@ i32 main(int arg_count, char *args[]) {
     fprintf(stderr, "Instruction after decode_op: ");
     fprint_instruction_debug(stderr, &curr_instruction);
 
-    decode_operands(fp, &byte_index, &curr_instruction, &jump_table);
-    fprintf(stderr, "Instruction after decode_operands: ");
-    fprint_instruction_debug(stderr, &curr_instruction);
+    if (curr_instruction.num_operands > 0) {
+      decode_operands(fp, &byte_index, &curr_instruction, &jump_table);
+      fprintf(stderr, "Instruction after decode_operands: ");
+      fprint_instruction_debug(stderr, &curr_instruction);
+    }
 
     snprint_instruction_asm(asm_instructions[instruction_count], 127,
                             &curr_instruction);
