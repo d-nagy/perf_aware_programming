@@ -40,13 +40,22 @@ typedef enum Reg {
   SI = 14, // Source Index
   DI = 15, // Dest. Index
 
+  // Segment registers
+  ES,
+  CS,
+  SS,
+  DS,
+
   _ACC = -2 // placeholder, to be determined using w bit
 } Reg;
 
 const char *register_names[] = {
-    "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh",
-    "ax", "cx", "dx", "bx", "sp", "bp", "si", "di",
+    "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh", "ax", "cx",
+    "dx", "bx", "sp", "bp", "si", "di", "es", "cs", "ss", "ds",
 };
+
+const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
+                              "si",      "di",      "bp",      "bx"};
 
 Reg get_reg_value(u8 reg_raw, bit w) {
   { // assertions
@@ -60,7 +69,7 @@ Reg get_reg_value(u8 reg_raw, bit w) {
 Reg resolve_accumulator(bit w) { return (Reg)((u8)w * 8); }
 
 const char *get_reg_str(Reg reg) {
-  if (reg >= AL && reg <= DI) {
+  if (reg >= AL && reg <= DS) {
     return register_names[reg - AL];
   }
 
@@ -115,8 +124,20 @@ typedef enum Mnemonic {
   JCXZ = 0xE3,
 
   MOV,
+  INC,
+  DEC,
+  PUSH,
+  POP,
+  CALL,
+  JMP,
+
   _IMMED = -2, // placeholder that is resolved with second instruction byte
+  _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
 } Mnemonic;
+
+const Mnemonic grp2_mnemonics[] = {
+    INC, DEC, CALL, CALL, JMP, JMP, PUSH, _NO_MNEMONIC,
+};
 
 const char *arithmetic_mnemonics[] = {
     "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp",
@@ -144,8 +165,22 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   switch (mnemonic) {
   case MOV:
     return "mov";
+  case INC:
+    return "inc";
+  case DEC:
+    return "dec";
+  case PUSH:
+    return "push";
+  case POP:
+    return "pop";
+  case CALL:
+    return "call";
+  case JMP:
+    return "jmp";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
+  case _GRP2:
+    return "<UNRESOLVED GRP2>";
   case _NO_MNEMONIC:
     return "<UNSET MNEMONIC>";
   default:
@@ -199,12 +234,10 @@ struct FieldStartPositions {
   i8 z_pos;
   i8 reg_pos;
 } DefaultFieldStartPositions = {
-    .w_pos = 0,
-    .d_pos = 1,
-    .s_pos = -1,
-    .v_pos = -1,
-    .z_pos = -1,
-    .reg_pos = 3 + 8,
+    // TODO: maybe make these all -1 by default to avoid confusion, even if it
+    // requires slightly more work
+    .w_pos = 0,  .d_pos = 1,  .s_pos = -1,
+    .v_pos = -1, .z_pos = -1, .reg_pos = 3 + 8,
 };
 typedef struct FieldStartPositions FieldStartPositions;
 
@@ -266,6 +299,7 @@ typedef struct Instruction {
   u32 offset;
   FieldValues field_values;
   OperandStrings operands;
+  // TODO: maybe figure out something more generic than dest/source
   const char *dest;
   const char *source;
 } Instruction;
@@ -418,36 +452,44 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   bit w = instruction->field_values.w;
 
   u8 mod = (second_byte & 0b11000000) >> 6;
+  u8 op_bits = (second_byte & 0b00111000) >> 3;
   u8 rm = second_byte & 0b00000111;
   instruction->field_values.mod = mod;
   instruction->field_values.rm = rm;
 
   bool immed_instruction = instruction->mnemonic == _IMMED;
+  bool grp2_instruction = instruction->mnemonic == _GRP2;
   if (immed_instruction) {
-    u8 op_bits = (second_byte & 0b00111000) >> 3;
     instruction->mnemonic = (Mnemonic)op_bits;
-
-    // Set dest to mem by default: we'll override it if we realise it should be
-    // a register denoted by r/m
+    instruction->dest = instruction->operands.mem;
+  } else if (grp2_instruction) {
+    instruction->mnemonic = grp2_mnemonics[op_bits];
     instruction->dest = instruction->operands.mem;
   }
 
   if (mod == 0b11) {
     instruction->field_values.rm_str = get_reg_str(get_reg_value(rm, w));
 
-    if (immed_instruction) {
+    if (immed_instruction || grp2_instruction) {
       instruction->dest = instruction->field_values.rm_str;
+      return;
+    }
+
+    instruction->reg_mode = true;
+    if (instruction->field_values.d) {
+      instruction->dest = instruction->operands.reg;
+      instruction->source = instruction->field_values.rm_str;
     } else {
-      instruction->reg_mode = true;
-      if (instruction->field_values.d) {
-        instruction->dest = instruction->operands.reg;
-        instruction->source = instruction->field_values.rm_str;
-      } else {
-        instruction->dest = instruction->field_values.rm_str;
-        instruction->source = instruction->operands.reg;
-      }
+      instruction->dest = instruction->field_values.rm_str;
+      instruction->source = instruction->operands.reg;
     }
     return;
+  }
+
+  if (immed_instruction || instruction->mnemonic == INC ||
+      instruction->mnemonic == DEC) {
+    instruction->explicit_size_mode = ON_MEM_ADDR;
+    instruction->explicit_size_str = explicit_sizes[w];
   }
 
   if (mod == 0b00 && rm == 0b110) {
@@ -456,8 +498,6 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     return;
   }
 
-  const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
-                                "si",      "di",      "bp",      "bx"};
   instruction->field_values.rm_str = e_addr_bases[rm];
   instruction->disp_bytes = mod;
   return;
@@ -480,7 +520,6 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
     // TODO: don't repeat hardcoded label format here and in main()
     snprintf(operands->label, 31, "label_%u  ; inc: %hhd", jump_offset, ip_inc);
     instruction->dest = operands->label;
-    instruction->num_operands = 1;
     return;
   }
 
@@ -488,6 +527,10 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
 
   if (field_values->reg != _NO_REG) {
     snprintf(operands->reg, 16, "%s", get_reg_str(field_values->reg));
+  }
+
+  if (instruction->num_operands == 1 && instruction->dest == operands->reg) {
+    return;
   }
 
   // For 2-operand instructions, here are all the possibilities:
@@ -564,8 +607,12 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
       snprintf(operands->imm, 31, "%hu", field_values->imm);
       return;
     }
+    break;
   default:
     snprintf(operands->mem, 31, "%s", addr_str);
+    if (source_is_imm) {
+      snprintf(operands->imm, 31, "%hu", field_values->imm);
+    }
   }
 
   if (instruction->num_operands == 1 && instruction->dest == operands->mem) {
@@ -612,11 +659,53 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       } else {
         instruction->has_mod_rm = true;
       }
+    } else if (lo >= 8 && lo <= 0xD) {
+      instruction->mnemonic = OR;
+      if (lo >= 0xC) {
+        set_arithmetic_imm_to_acc_settings(instruction);
+      } else {
+        instruction->has_mod_rm = true;
+      }
+    } else {
+      instruction->mnemonic = (lo == 7) ? POP : PUSH;
+      instruction->num_operands = 1;
+      instruction->dest = instruction->operands.reg;
+      field_values->reg = (lo == 6) ? ES : CS;
+      return;
     }
     break;
-  // case 1:
+  case 1:
+    if (lo < 6) {
+      instruction->mnemonic = ADC;
+      if (lo >= 4) {
+        set_arithmetic_imm_to_acc_settings(instruction);
+      } else {
+        instruction->has_mod_rm = true;
+      }
+    } else if (lo < 0xE) {
+      instruction->mnemonic = SBB;
+      if (lo >= 0xC) {
+        set_arithmetic_imm_to_acc_settings(instruction);
+      } else {
+        instruction->has_mod_rm = true;
+      }
+    } else {
+      instruction->mnemonic = (lo % 8 == 6) ? PUSH : POP;
+      instruction->num_operands = 1;
+      instruction->dest = instruction->operands.reg;
+      field_values->reg = (lo < 8) ? SS : DS;
+      return;
+    }
+    break;
   case 2:
-    if (lo >= 8 && lo <= 0xD) {
+    if (lo < 6) {
+      instruction->mnemonic = AND;
+      if (lo >= 4) {
+        set_arithmetic_imm_to_acc_settings(instruction);
+      } else {
+        instruction->has_mod_rm = true;
+      }
+    } else if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = SUB;
       if (lo >= 0xC) {
         set_arithmetic_imm_to_acc_settings(instruction);
@@ -626,7 +715,14 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     }
     break;
   case 3:
-    if (lo >= 8 && lo <= 0xD) {
+    if (lo < 6) {
+      instruction->mnemonic = XOR;
+      if (lo >= 4) {
+        set_arithmetic_imm_to_acc_settings(instruction);
+      } else {
+        instruction->has_mod_rm = true;
+      }
+    } else if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = CMP;
       if (lo >= 0xC) {
         set_arithmetic_imm_to_acc_settings(instruction);
@@ -635,8 +731,18 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       }
     }
     break;
-  // case 4:
-  // case 5:
+  case 4:
+    instruction->mnemonic = (lo < 8) ? INC : DEC;
+    instruction->num_operands = 1;
+    instruction->dest = instruction->operands.reg;
+    field_values->reg = get_reg_value(lo % 8, 1);
+    return;
+  case 5:
+    instruction->mnemonic = (lo < 8) ? PUSH : POP;
+    instruction->num_operands = 1;
+    instruction->dest = instruction->operands.reg;
+    field_values->reg = get_reg_value(lo % 8, 1);
+    return;
   case 7:
     // conditional jumps
     instruction->mnemonic = (Mnemonic)first_byte;
@@ -652,11 +758,19 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->source = instruction->operands.imm;
       instruction->has_mod_rm = true;
       field_positions->d_pos = -1;
-      field_positions->s_pos = 1;
+      field_positions->s_pos = 1; // not true for the logic ops (AND/OR/XOR)
       field_positions->reg_pos = -1;
     } else if (lo >= 8 && lo < 0xD) {
       instruction->mnemonic = MOV;
       instruction->has_mod_rm = true;
+    } else if (lo == 0xF) {
+      instruction->mnemonic = POP;
+      instruction->num_operands = 1;
+      instruction->has_mod_rm = true;
+      instruction->dest = instruction->operands.mem;
+      field_positions->w_pos = -1;
+      field_positions->d_pos = -1;
+      field_positions->reg_pos = -1;
     }
     break;
   // case 9:
@@ -713,7 +827,19 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       return;
     }
     break;
-    // case 0xF:
+  case 0xF:
+    if (lo >= 0xE) {
+      instruction->mnemonic = _GRP2;
+      instruction->has_mod_rm = true;
+      instruction->num_operands = 1;
+      field_positions->d_pos = -1;
+      field_positions->reg_pos = -1;
+      if (lo == 0xF) {
+        field_positions->w_pos = -1;
+        field_values->w = 1;
+      }
+    }
+    break;
   }
 
   if (instruction->mnemonic == _NO_MNEMONIC) {
@@ -792,7 +918,6 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   //    - size is determined by w
   //  2. ARITHMETIC OP, (explicit size) mem, imm
   //    - size is determined by s and w
-  //
   // The rationale is always to specify how much memory should be written
   // at the destination
 
