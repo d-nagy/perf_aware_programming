@@ -75,7 +75,7 @@ const char *get_reg_str(Reg reg) {
 
   switch (reg) {
   case _ACC:
-    return "<UNRESOLVED ACCUMULATOR>";
+    return "<UNRESOLVED ACC>";
   case _NO_REG:
     return "<UNSET REG>";
   default:
@@ -131,6 +131,8 @@ typedef enum Mnemonic {
   CALL,
   JMP,
   XCHG,
+  IN,
+  OUT,
 
   _IMMED = -2, // placeholder that is resolved with second instruction byte
   _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
@@ -180,6 +182,10 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
     return "jmp";
   case XCHG:
     return "xchg";
+  case IN:
+    return "in";
+  case OUT:
+    return "out";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
   case _GRP2:
@@ -613,7 +619,8 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
     break;
   default:
     snprintf(operands->mem, 31, "%s", addr_str);
-    if (source_is_imm) {
+    // dest can be imm for OUT instructions
+    if (source_is_imm || instruction->dest == operands->imm) {
       snprintf(operands->imm, 31, "%hu", field_values->imm);
     }
   }
@@ -841,6 +848,28 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       // These instructions have no fields and just a single operand, so return
       // directly
       return;
+    }
+    u8 lo_mod8 = lo % 8;
+    if (lo_mod8 >= 4 && lo_mod8 < 8) {
+      field_values->reg = _ACC;
+      field_positions->d_pos = -1;
+      field_positions->reg_pos = -1;
+      if (lo >= 0xC) {
+        field_values->rm_str = get_reg_str(DX);
+      } else {
+        instruction->imm_bytes = 1;
+      }
+      if (lo_mod8 < 6) {
+        instruction->mnemonic = IN;
+        instruction->dest = instruction->operands.reg;
+        instruction->source =
+            (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
+      } else {
+        instruction->mnemonic = OUT;
+        instruction->source = instruction->operands.reg;
+        instruction->dest =
+            (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
+      }
     }
     break;
   case 0xF:
