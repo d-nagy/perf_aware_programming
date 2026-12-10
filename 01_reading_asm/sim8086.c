@@ -130,6 +130,7 @@ typedef enum Mnemonic {
   POP,
   CALL,
   JMP,
+  XCHG,
 
   _IMMED = -2, // placeholder that is resolved with second instruction byte
   _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
@@ -177,6 +178,8 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
     return "call";
   case JMP:
     return "jmp";
+  case XCHG:
+    return "xchg";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
   case _GRP2:
@@ -760,6 +763,9 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->s_pos = 1; // not true for the logic ops (AND/OR/XOR)
       field_positions->reg_pos = -1;
+    } else if (lo >= 5 && lo < 8) {
+      instruction->mnemonic = XCHG;
+      instruction->has_mod_rm = true;
     } else if (lo >= 8 && lo < 0xD) {
       instruction->mnemonic = MOV;
       instruction->has_mod_rm = true;
@@ -773,7 +779,17 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->reg_pos = -1;
     }
     break;
-  // case 9:
+  case 9:
+    if (lo < 8) {
+      // xchg accumulator, reg
+      instruction->mnemonic = XCHG;
+      field_values->reg = get_reg_value(lo % 8, 1);
+      field_values->rm_str = get_reg_str(AX);
+      instruction->reg_mode = true;
+      instruction->dest = field_values->rm_str;
+      instruction->source = instruction->operands.reg;
+      return;
+    }
   case 0xA:
     if (lo < 4) {
       // mem <-> accumulator
