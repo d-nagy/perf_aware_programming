@@ -10,6 +10,7 @@
 ### Above combination will ignore all files without extension ###
 
 bin/
+*.rdi
 
 *.pdf
 haversine_problem/*.json
