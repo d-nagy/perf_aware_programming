@@ -138,6 +138,12 @@ typedef enum Mnemonic {
   LDS,
   LES,
 
+  // Flag transfers are numbered by their opcode
+  PUSHF = 0x9C,
+  POPF = 0x9D,
+  SAHF = 0x9E,
+  LAHF = 0x9F,
+
   _IMMED = -2, // placeholder that is resolved with second instruction byte
   _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
 } Mnemonic;
@@ -155,6 +161,13 @@ const char *conditional_transfer_mnemonics[] = {
     "jp", "jnp", "jl", "jnl", "jle", "jnle", "loopnz", "loopz", "loop", "jcxz",
 };
 
+const char *flag_transfer_mnemonics[] = {
+    "pushf",
+    "popf",
+    "sahf",
+    "lahf",
+};
+
 const char *get_mnemonic_str(Mnemonic mnemonic) {
   if (mnemonic >= ADD && mnemonic <= CMP) {
     return arithmetic_mnemonics[mnemonic - ADD];
@@ -167,6 +180,10 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   if (mnemonic >= LOOPNZ && mnemonic <= JCXZ) {
     return conditional_transfer_mnemonics[(mnemonic - LOOPNZ) +
                                           (JNLE - JO + 1)];
+  }
+
+  if (mnemonic >= PUSHF && mnemonic <= LAHF) {
+    return flag_transfer_mnemonics[mnemonic - PUSHF];
   }
 
   switch (mnemonic) {
@@ -835,6 +852,11 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->reg_mode = true;
       instruction->dest = field_values->rm_str;
       instruction->source = instruction->operands.reg;
+      return;
+    } else if (lo >= 0xC) {
+      // Flag transfer instructions
+      instruction->mnemonic = (Mnemonic)first_byte;
+      instruction->num_operands = 0;
       return;
     }
   case 0xA:
