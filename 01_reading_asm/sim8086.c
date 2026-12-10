@@ -242,6 +242,14 @@ typedef struct OperandStrings {
   char label[32];
 } OperandStrings;
 
+typedef enum ExplicitSizeMode {
+  NONE,
+  ON_IMMEDIATE,
+  ON_MEM_ADDR,
+} ExplicitSizeMode;
+
+const char *explicit_sizes[] = {"byte", "word"};
+
 typedef struct Instruction {
   Mnemonic mnemonic;
   FieldStartPositions field_positions;
@@ -253,6 +261,8 @@ typedef struct Instruction {
   bool needs_immediate;
   bool conditional_jump;
   u8 num_operands;
+  ExplicitSizeMode explicit_size_mode;
+  const char *explicit_size_str;
   u32 offset;
   FieldValues field_values;
   OperandStrings operands;
@@ -271,6 +281,8 @@ Instruction make_default_initialised_instruction() {
       .disp_bytes = 0,
       .imm_bytes = 0,
       .needs_immediate = false,
+      .explicit_size_mode = NONE,
+      .explicit_size_str = NULL,
       .conditional_jump = false,
       .num_operands = 2, // common case
       .offset = 0,
@@ -290,34 +302,36 @@ void fprint_instruction_debug(FILE *__restrict __stream,
                               Instruction *instruction) {
   fprintf(__stream,
           "{\n"
-          "  offset:            %d\n"
-          "  mnemonic:          '%s' (%d, %#x)\n"
-          "  w:                 %#b, %hd\n"
-          "  d:                 %#b, %hd\n"
-          "  s:                 %#b, %hd\n"
-          "  v:                 %#b, %hd\n"
-          "  z:                 %#b, %hd\n"
-          "  reg:               %s, %hd\n"
-          "  mod:               0b%02b\n"
-          "  rm:               0b%03b\n"
-          "  rm_str:           '%s', %p\n"
-          "  disp:              %hu\n"
-          "  imm:               %hu\n"
-          "  reg_mode:          %d\n"
-          "  has_mod_rm:        %d\n"
-          "  direct_addressing: %d\n"
-          "  disp_bytes:        %hhu\n"
-          "  imm_bytes:         %hhu\n"
-          "  needs_immediates:  %d\n"
-          "  conditional_jump:  %d\n"
-          "  num_operands:      %hhu\n"
+          "  offset:             %d\n"
+          "  mnemonic:           '%s' (%d, %#x)\n"
+          "  w:                  %#b, %hd\n"
+          "  d:                  %#b, %hd\n"
+          "  s:                  %#b, %hd\n"
+          "  v:                  %#b, %hd\n"
+          "  z:                  %#b, %hd\n"
+          "  reg:                %s, %hd\n"
+          "  mod:                0b%02b\n"
+          "  rm:                 0b%03b\n"
+          "  rm_str:            '%s', %p\n"
+          "  disp:               %hu\n"
+          "  imm:                %hu\n"
+          "  reg_mode:           %d\n"
+          "  has_mod_rm:         %d\n"
+          "  direct_addressing:  %d\n"
+          "  disp_bytes:         %hhu\n"
+          "  imm_bytes:          %hhu\n"
+          "  needs_immediate:    %d\n"
+          "  explicit_size_mode: %d\n"
+          "  explicit_size_str:  '%s'\n"
+          "  conditional_jump:   %d\n"
+          "  num_operands:       %hhu\n"
           "  operands:\n"
-          "    reg:             '%s', %p\n"
-          "    mem:             '%s', %p\n"
-          "    imm:             '%s', %p\n"
-          "    label:           '%s', %p\n"
-          "  dest:              '%s', %p\n"
-          "  source:            '%s', %p\n"
+          "    reg:              '%s', %p\n"
+          "    mem:              '%s', %p\n"
+          "    imm:              '%s', %p\n"
+          "    label:            '%s', %p\n"
+          "  dest:               '%s', %p\n"
+          "  source:             '%s', %p\n"
           "}\n",
           instruction->offset, get_mnemonic_str(instruction->mnemonic),
           instruction->mnemonic, instruction->mnemonic,
@@ -339,6 +353,7 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           instruction->reg_mode, instruction->has_mod_rm,
           instruction->direct_addressing, instruction->disp_bytes,
           instruction->imm_bytes, instruction->needs_immediate,
+          instruction->explicit_size_mode, instruction->explicit_size_str,
           instruction->conditional_jump, instruction->num_operands,
           instruction->operands.reg, instruction->operands.reg,
           instruction->operands.mem, instruction->operands.mem,
@@ -536,47 +551,26 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
     snprintf(addr_str, 31, "[%s]", field_values->rm_str);
   }
 
-  // Cases 7-9
-  if (source_is_imm) {
-    // There are two cases where we need an explicit "byte" or "word" specifier:
-    //  1. MOV mem, (explicit size) imm
-    //    - size is determined by w
-    //  2. ARITHMETIC OP, (explicit size) mem, imm
-    //    - size is determined by s and w
-    //
-    // For both, the rationale is to specify how much memory should be written
-    // at the destination
-    const char *explicit_sizes[] = {"byte", "word"};
-    const char *size_str;
-
-    // Explicit size case 1
-    if (instruction->mnemonic == MOV) {
-      size_str = explicit_sizes[field_values->w];
-      snprintf(operands->imm, 31, "%s %hu", size_str, field_values->imm);
-      snprintf(operands->mem, 31, "%s", addr_str);
+  switch (instruction->explicit_size_mode) {
+  case ON_IMMEDIATE:
+    snprintf(operands->imm, 31, "%s %hu", instruction->explicit_size_str,
+             field_values->imm);
+    snprintf(operands->mem, 31, "%s", addr_str);
+    return;
+  case ON_MEM_ADDR:
+    snprintf(operands->mem, 31, "%s %s", instruction->explicit_size_str,
+             addr_str);
+    if (source_is_imm) {
+      snprintf(operands->imm, 31, "%hu", field_values->imm);
       return;
     }
-
-    snprintf(operands->imm, 31, "%hu", field_values->imm);
-
-    // Explicit size case 2
-    //
-    // The assembler needs to know how to set w and s bits.
-    //
-    // If it sees an immediate that doesn't fit into a byte, set s,w = 0,1.
-    //
-    // Otherwise:
-    //  - explicit "byte" -> s,w = 0,0
-    //  - explicit "word" -> sign-extend the 8-bit to 16-bit: s,w = 1,1
-    if (instruction->field_positions.s_pos >= 0 &&
-        instruction->imm_bytes == 1) {
-      size_str = explicit_sizes[field_values->s];
-      snprintf(operands->mem, 31, "%s %s", size_str, addr_str);
-    }
-    return;
+  default:
+    snprintf(operands->mem, 31, "%s", addr_str);
   }
 
-  snprintf(operands->mem, 31, "%s", addr_str);
+  if (instruction->num_operands == 1 && instruction->dest == operands->mem) {
+    return;
+  }
 
   // Cases 2-5 are reg <-> mem
   if (instruction->field_positions.d_pos >= 0) {
@@ -647,8 +641,8 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     // conditional jumps
     instruction->mnemonic = (Mnemonic)first_byte;
     instruction->conditional_jump = true;
-    // These instructions have no fields and just a single operand, so return
-    // directly
+    instruction->num_operands = 1;
+    // These instructions have no fields so return directly
     return;
   case 8:
     if (lo < 4) {
@@ -702,6 +696,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->source = instruction->operands.imm;
       instruction->dest = instruction->operands.mem;
       instruction->has_mod_rm = true;
+      instruction->explicit_size_mode = ON_IMMEDIATE;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
     }
@@ -712,6 +707,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       // conditional jumps
       instruction->mnemonic = (Mnemonic)first_byte;
       instruction->conditional_jump = true;
+      instruction->num_operands = 1;
       // These instructions have no fields and just a single operand, so return
       // directly
       return;
@@ -750,52 +746,81 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   u16 search_bits = (u16)(second_byte << 8) + first_byte;
 
   if (field_positions->s_pos >= 0) {
-    instruction->field_values.s =
+    field_values->s =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->s_pos);
   }
 
   if (field_positions->w_pos >= 0) {
-    instruction->field_values.w =
+    field_values->w =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->w_pos);
 
     if (instruction->needs_immediate) {
-      if (instruction->field_values.w &&
-          (field_positions->s_pos >= 0 && instruction->field_values.s)) {
+      if (field_values->w && (field_positions->s_pos >= 0 && field_values->s)) {
         // in this case, 8-bit imm gets sign-extended to fill a word-size slot
         // (reg or mem)
         instruction->imm_bytes = 1;
       } else {
-        instruction->imm_bytes = (u8)instruction->field_values.w + 1;
+        instruction->imm_bytes = (u8)field_values->w + 1;
       }
     }
   }
 
   if (field_positions->d_pos >= 0) {
-    instruction->field_values.d =
+    field_values->d =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->d_pos);
   }
 
   if (field_positions->v_pos >= 0) {
-    instruction->field_values.v =
+    field_values->v =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->v_pos);
   }
 
   if (field_positions->z_pos >= 0) {
-    instruction->field_values.z =
+    field_values->z =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->z_pos);
   }
 
   if (field_positions->reg_pos >= 0) {
-    instruction->field_values.reg = get_reg_value(
+    field_values->reg = get_reg_value(
         (u8)extract_bits(search_bits, 3, (u8)field_positions->reg_pos),
-        instruction->field_values.w);
+        field_values->w);
+  }
+
+  // There are several cases where we need an explicit "byte" or "word"
+  // specifier:
+  //  1. MOV mem, (explicit size) imm
+  //    - size is determined by w
+  //  2. ARITHMETIC OP, (explicit size) mem, imm
+  //    - size is determined by s and w
+  //
+  // The rationale is always to specify how much memory should be written
+  // at the destination
+
+  // Case 1:
+  if (instruction->explicit_size_mode != NONE && instruction->mnemonic == MOV) {
+    instruction->explicit_size_str = explicit_sizes[field_values->w];
+  }
+
+  // Case 2:
+  //
+  // The assembler needs to know how to set w and s bits.
+  //
+  // If it sees an immediate that doesn't fit into a byte, set s,w = 0,1.
+  //
+  // Otherwise:
+  //  - explicit "byte" -> s,w = 0,0
+  //  - explicit "word" -> sign-extend the 8-bit to 16-bit: s,w = 1,1
+  if (instruction->mnemonic == _IMMED && (field_values->w == field_values->s)) {
+    instruction->explicit_size_mode = ON_MEM_ADDR;
+    instruction->explicit_size_str = explicit_sizes[field_values->s];
   }
 
   // For accumulator instructions, resolve the accumulator register with w bit
-  // These instructions don't have a REG field, so need to handle it separately
-  if (instruction->field_values.reg == _ACC) {
-    Reg acc = resolve_accumulator(instruction->field_values.w);
-    instruction->field_values.reg = acc;
+  // These instructions don't have a REG field, so need to handle it
+  // separately
+  if (field_values->reg == _ACC) {
+    Reg acc = resolve_accumulator(field_values->w);
+    field_values->reg = acc;
   }
 
   // mod and r/m are always together
