@@ -148,6 +148,8 @@ typedef enum Mnemonic {
   AAA,
   DAS,
   AAS,
+  CBW,
+  CWD,
 
   // Placeholders that get resolved after reading second byte
   _IMMED = -2,
@@ -175,8 +177,8 @@ const char *flag_transfer_mnemonics[] = {
 };
 
 const char *uncategorised_mnemonics[] = {
-    "mov", "inc",  "dec", "push", "pop", "call", "jmp", "xchg", "in",
-    "out", "xlat", "lea", "lds",  "les", "daa",  "aaa", "das",  "aas",
+    "mov",  "inc", "dec", "push", "pop", "call", "jmp", "xchg", "in",  "out",
+    "xlat", "lea", "lds", "les",  "daa", "aaa",  "das", "aas",  "cbw", "cwd",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -855,6 +857,14 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->reg_mode = true;
       instruction->dest = field_values->rm_str;
       instruction->source = instruction->operands.reg;
+      return;
+    } else if (lo == 8) {
+      instruction->mnemonic = CBW;
+      instruction->num_operands = 0;
+      return;
+    } else if (lo == 9) {
+      instruction->mnemonic = CWD;
+      instruction->num_operands = 0;
       return;
     } else if (lo >= 0xC) {
       // Flag transfer instructions
