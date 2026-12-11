@@ -156,6 +156,8 @@ typedef enum Mnemonic {
   IMUL,
   DIV,
   IDIV,
+  AAM,
+  AAD,
 
   // Shift instructions
   ROL,
@@ -205,7 +207,7 @@ const char *uncategorised_mnemonic_strs[] = {
     "mov", "inc",  "dec",  "push", "pop", "call", "jmp",  "xchg", "in",
     "out", "xlat", "lea",  "lds",  "les", "daa",  "aaa",  "das",  "aas",
     "cbw", "cwd",  "test", "not",  "neg", "mul",  "imul", "div",  "idiv",
-    "rol", "ror",  "rcl",  "rcr",  "shl", "shr",  "sar",
+    "aam", "aad",  "rol",  "ror",  "rcl", "rcr",  "shl",  "shr",  "sar",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -984,6 +986,12 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->v_pos = 1;
       field_positions->reg_pos = -1;
+    } else if (lo < 6) {
+      instruction->mnemonic = (lo == 4) ? AAM : AAD;
+      instruction->num_operands = 0;
+      // these instructions have no fields but have a two-byte encoding...
+      get_next_byte(fp, byte_index, "second byte of AAM/AAD");
+      return;
     } else if (lo == 7) {
       instruction->mnemonic = XLAT;
       instruction->num_operands = 0;
