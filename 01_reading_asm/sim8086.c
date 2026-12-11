@@ -123,6 +123,13 @@ typedef enum Mnemonic {
   LOOP = 0xE2,
   JCXZ = 0xE3,
 
+  // Flag transfers are numbered by their opcode
+  PUSHF = 0x9C,
+  POPF = 0x9D,
+  SAHF = 0x9E,
+  LAHF = 0x9F,
+
+  // Otherwise uncategorised instructions
   MOV,
   INC,
   DEC,
@@ -137,15 +144,14 @@ typedef enum Mnemonic {
   LEA,
   LDS,
   LES,
+  DAA,
+  AAA,
+  DAS,
+  AAS,
 
-  // Flag transfers are numbered by their opcode
-  PUSHF = 0x9C,
-  POPF = 0x9D,
-  SAHF = 0x9E,
-  LAHF = 0x9F,
-
-  _IMMED = -2, // placeholder that is resolved with second instruction byte
-  _GRP2 = -3,  // placeholder for "group 2" instructions (0xFE-OxFF)
+  // Placeholders that get resolved after reading second byte
+  _IMMED = -2,
+  _GRP2 = -3,
 } Mnemonic;
 
 const Mnemonic grp2_mnemonics[] = {
@@ -168,6 +174,11 @@ const char *flag_transfer_mnemonics[] = {
     "lahf",
 };
 
+const char *uncategorised_mnemonics[] = {
+    "mov", "inc",  "dec", "push", "pop", "call", "jmp", "xchg", "in",
+    "out", "xlat", "lea", "lds",  "les", "daa",  "aaa", "das",  "aas",
+};
+
 const char *get_mnemonic_str(Mnemonic mnemonic) {
   if (mnemonic >= ADD && mnemonic <= CMP) {
     return arithmetic_mnemonics[mnemonic - ADD];
@@ -186,35 +197,11 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
     return flag_transfer_mnemonics[mnemonic - PUSHF];
   }
 
+  if (mnemonic >= MOV) {
+    return uncategorised_mnemonics[mnemonic - MOV];
+  }
+
   switch (mnemonic) {
-  case MOV:
-    return "mov";
-  case INC:
-    return "inc";
-  case DEC:
-    return "dec";
-  case PUSH:
-    return "push";
-  case POP:
-    return "pop";
-  case CALL:
-    return "call";
-  case JMP:
-    return "jmp";
-  case XCHG:
-    return "xchg";
-  case IN:
-    return "in";
-  case OUT:
-    return "out";
-  case XLAT:
-    return "xlat";
-  case LEA:
-    return "lea";
-  case LDS:
-    return "lds";
-  case LES:
-    return "les";
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
   case _GRP2:
@@ -765,6 +752,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       } else {
         instruction->has_mod_rm = true;
       }
+    } else if (lo == 7) {
+      instruction->mnemonic = DAA;
+      instruction->num_operands = 0;
+      return;
     } else if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = SUB;
       if (lo >= 0xC) {
@@ -772,6 +763,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       } else {
         instruction->has_mod_rm = true;
       }
+    } else if (lo == 0xF) {
+      instruction->mnemonic = DAS;
+      instruction->num_operands = 0;
+      return;
     }
     break;
   case 3:
@@ -782,6 +777,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       } else {
         instruction->has_mod_rm = true;
       }
+    } else if (lo == 7) {
+      instruction->mnemonic = AAA;
+      instruction->num_operands = 0;
+      return;
     } else if (lo >= 8 && lo <= 0xD) {
       instruction->mnemonic = CMP;
       if (lo >= 0xC) {
@@ -789,6 +788,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       } else {
         instruction->has_mod_rm = true;
       }
+    } else if (lo == 0xF) {
+      instruction->mnemonic = AAS;
+      instruction->num_operands = 0;
+      return;
     }
     break;
   case 4:
