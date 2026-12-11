@@ -150,11 +150,23 @@ typedef enum Mnemonic {
   AAS,
   CBW,
   CWD,
+  TEST,
+  NOT,
+  NEG,
+  MUL,
+  IMUL,
+  DIV,
+  IDIV,
 
   // Placeholders that get resolved after reading second byte
   _IMMED = -2,
-  _GRP2 = -3,
+  _GRP1 = -3,
+  _GRP2 = -4,
 } Mnemonic;
+
+const Mnemonic grp1_mnemonics[] = {
+    TEST, _NO_MNEMONIC, NOT, NEG, MUL, IMUL, DIV, IDIV,
+};
 
 const Mnemonic grp2_mnemonics[] = {
     INC, DEC, CALL, CALL, JMP, JMP, PUSH, _NO_MNEMONIC,
@@ -177,8 +189,9 @@ const char *flag_transfer_mnemonics[] = {
 };
 
 const char *uncategorised_mnemonics[] = {
-    "mov",  "inc", "dec", "push", "pop", "call", "jmp", "xchg", "in",  "out",
-    "xlat", "lea", "lds", "les",  "daa", "aaa",  "das", "aas",  "cbw", "cwd",
+    "mov", "inc",  "dec",  "push", "pop", "call", "jmp",  "xchg", "in",
+    "out", "xlat", "lea",  "lds",  "les", "daa",  "aaa",  "das",  "aas",
+    "cbw", "cwd",  "test", "not",  "neg", "mul",  "imul", "div",  "idiv",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -206,6 +219,8 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   switch (mnemonic) {
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
+  case _GRP1:
+    return "<UNRESOLVED GRP1>";
   case _GRP2:
     return "<UNRESOLVED GRP2>";
   case _NO_MNEMONIC:
@@ -491,25 +506,38 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   bit w = instruction->field_values.w;
 
   u8 mod = (second_byte & 0b11000000) >> 6;
-  u8 op_bits = (second_byte & 0b00111000) >> 3;
   u8 rm = second_byte & 0b00000111;
   instruction->field_values.mod = mod;
   instruction->field_values.rm = rm;
 
-  bool immed_instruction = instruction->mnemonic == _IMMED;
-  bool grp2_instruction = instruction->mnemonic == _GRP2;
-  if (immed_instruction) {
-    instruction->mnemonic = (Mnemonic)op_bits;
-    instruction->dest = instruction->operands.mem;
-  } else if (grp2_instruction) {
-    instruction->mnemonic = grp2_mnemonics[op_bits];
+  bool has_op_bits = false;
+  bool immed_instruction = false;
+  bool grp1_instruction = false;
+
+  if (instruction->mnemonic < _NO_MNEMONIC) {
+    has_op_bits = true;
+    u8 op_bits = (second_byte & 0b00111000) >> 3;
+    switch (instruction->mnemonic) {
+    case _IMMED:
+      immed_instruction = true;
+      instruction->mnemonic = (Mnemonic)op_bits;
+      break;
+    case _GRP1:
+      grp1_instruction = true;
+      instruction->mnemonic = grp1_mnemonics[op_bits];
+      break;
+    case _GRP2:
+      instruction->mnemonic = grp2_mnemonics[op_bits];
+      break;
+    default:
+    }
     instruction->dest = instruction->operands.mem;
   }
 
   if (mod == 0b11) {
     instruction->field_values.rm_str = get_reg_str(get_reg_value(rm, w));
 
-    if (immed_instruction || grp2_instruction) {
+    if (has_op_bits) {
       instruction->dest = instruction->field_values.rm_str;
       return;
     }
@@ -525,7 +553,7 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     return;
   }
 
-  if (immed_instruction || instruction->mnemonic == INC ||
+  if (immed_instruction || grp1_instruction || instruction->mnemonic == INC ||
       instruction->mnemonic == DEC) {
     instruction->explicit_size_mode = ON_MEM_ADDR;
     instruction->explicit_size_str = explicit_sizes[w];
@@ -956,7 +984,13 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     }
     break;
   case 0xF:
-    if (lo >= 0xE) {
+    if (lo >= 6 && lo < 8) {
+      instruction->mnemonic = _GRP1;
+      instruction->has_mod_rm = true;
+      instruction->num_operands = 1;
+      field_positions->d_pos = -1;
+      field_positions->reg_pos = -1;
+    } else if (lo >= 0xE) {
       instruction->mnemonic = _GRP2;
       instruction->has_mod_rm = true;
       instruction->num_operands = 1;
