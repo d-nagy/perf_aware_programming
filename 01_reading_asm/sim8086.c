@@ -129,7 +129,6 @@ typedef enum Mnemonic {
   SAHF = 0x9E,
   LAHF = 0x9F,
 
-  // Otherwise uncategorised instructions
   MOV,
   INC,
   DEC,
@@ -158,11 +157,25 @@ typedef enum Mnemonic {
   DIV,
   IDIV,
 
+  // Shift instructions
+  ROL,
+  ROR,
+  RCL,
+  RCR,
+  SHL, // alt: SAL
+  SHR,
+  SAR,
+
   // Placeholders that get resolved after reading second byte
-  _IMMED = -2,
-  _GRP1 = -3,
-  _GRP2 = -4,
+  _IMMED = -5,
+  _SHIFT,
+  _GRP1,
+  _GRP2,
 } Mnemonic;
+
+const Mnemonic shift_mnemonics[] = {
+    ROL, ROR, RCL, RCR, SHL, SHR, _NO_MNEMONIC, SAR,
+};
 
 const Mnemonic grp1_mnemonics[] = {
     TEST, _NO_MNEMONIC, NOT, NEG, MUL, IMUL, DIV, IDIV,
@@ -172,53 +185,55 @@ const Mnemonic grp2_mnemonics[] = {
     INC, DEC, CALL, CALL, JMP, JMP, PUSH, _NO_MNEMONIC,
 };
 
-const char *arithmetic_mnemonics[] = {
+const char *arithmetic_strs[] = {
     "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp",
 };
 
-const char *conditional_transfer_mnemonics[] = {
+const char *conditional_transfer_strs[] = {
     "jo", "jno", "jb", "jnb", "jz",  "jnz",  "jbe",    "jnbe",  "js",   "jns",
     "jp", "jnp", "jl", "jnl", "jle", "jnle", "loopnz", "loopz", "loop", "jcxz",
 };
 
-const char *flag_transfer_mnemonics[] = {
+const char *flag_transfer_strs[] = {
     "pushf",
     "popf",
     "sahf",
     "lahf",
 };
 
-const char *uncategorised_mnemonics[] = {
+const char *uncategorised_mnemonic_strs[] = {
     "mov", "inc",  "dec",  "push", "pop", "call", "jmp",  "xchg", "in",
     "out", "xlat", "lea",  "lds",  "les", "daa",  "aaa",  "das",  "aas",
     "cbw", "cwd",  "test", "not",  "neg", "mul",  "imul", "div",  "idiv",
+    "rol", "ror",  "rcl",  "rcr",  "shl", "shr",  "sar",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
   if (mnemonic >= ADD && mnemonic <= CMP) {
-    return arithmetic_mnemonics[mnemonic - ADD];
+    return arithmetic_strs[mnemonic - ADD];
   }
 
   if (mnemonic >= JO && mnemonic <= JNLE) {
-    return conditional_transfer_mnemonics[mnemonic - JO];
+    return conditional_transfer_strs[mnemonic - JO];
   }
 
   if (mnemonic >= LOOPNZ && mnemonic <= JCXZ) {
-    return conditional_transfer_mnemonics[(mnemonic - LOOPNZ) +
-                                          (JNLE - JO + 1)];
+    return conditional_transfer_strs[(mnemonic - LOOPNZ) + (JNLE - JO + 1)];
   }
 
   if (mnemonic >= PUSHF && mnemonic <= LAHF) {
-    return flag_transfer_mnemonics[mnemonic - PUSHF];
+    return flag_transfer_strs[mnemonic - PUSHF];
   }
 
   if (mnemonic >= MOV) {
-    return uncategorised_mnemonics[mnemonic - MOV];
+    return uncategorised_mnemonic_strs[mnemonic - MOV];
   }
 
   switch (mnemonic) {
   case _IMMED:
     return "<UNRESOLVED IMMEDIATE>";
+  case _SHIFT:
+    return "<UNRESOLVED SHIFT>";
   case _GRP1:
     return "<UNRESOLVED GRP1>";
   case _GRP2:
@@ -512,6 +527,7 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
 
   bool has_op_bits = false;
   bool immed_instruction = false;
+  bool shift_instruction = false;
   bool grp1_instruction = false;
 
   if (instruction->mnemonic < _NO_MNEMONIC) {
@@ -521,6 +537,10 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     case _IMMED:
       immed_instruction = true;
       instruction->mnemonic = (Mnemonic)op_bits;
+      break;
+    case _SHIFT:
+      shift_instruction = true;
+      instruction->mnemonic = shift_mnemonics[op_bits];
       break;
     case _GRP1:
       grp1_instruction = true;
@@ -545,6 +565,9 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
 
     if (has_op_bits) {
       instruction->dest = instruction->field_values.rm_str;
+      if (instruction->source == &instruction->operands.reg[0]) {
+        instruction->reg_mode = true;
+      }
       return;
     }
 
@@ -559,8 +582,8 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     return;
   }
 
-  if (immed_instruction || grp1_instruction || instruction->mnemonic == INC ||
-      instruction->mnemonic == DEC) {
+  if (immed_instruction || grp1_instruction || shift_instruction ||
+      instruction->mnemonic == INC || instruction->mnemonic == DEC) {
     instruction->explicit_size_mode = ON_MEM_ADDR;
     instruction->explicit_size_str = explicit_sizes[w];
   }
@@ -955,7 +978,13 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     }
     break;
   case 0xD:
-    if (lo == 7) {
+    if (lo < 4) {
+      instruction->mnemonic = _SHIFT;
+      instruction->has_mod_rm = true;
+      field_positions->d_pos = -1;
+      field_positions->v_pos = 1;
+      field_positions->reg_pos = -1;
+    } else if (lo == 7) {
       instruction->mnemonic = XLAT;
       instruction->num_operands = 0;
       return;
@@ -1071,8 +1100,16 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   }
 
   if (field_positions->v_pos >= 0) {
+    // For _SHIFT instructions
     field_values->v =
         (bit)extract_bits(search_bits, 1, (u8)field_positions->v_pos);
+    if (field_values->v) {
+      field_values->reg = CL;
+      instruction->source = instruction->operands.reg;
+    } else {
+      instruction->source = instruction->operands.imm;
+      field_values->imm = 1;
+    }
   }
 
   if (field_positions->z_pos >= 0) {
