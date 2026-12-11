@@ -525,6 +525,12 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     case _GRP1:
       grp1_instruction = true;
       instruction->mnemonic = grp1_mnemonics[op_bits];
+      if (instruction->mnemonic == TEST) {
+        instruction->num_operands = 2;
+        instruction->needs_immediate = true;
+        instruction->imm_bytes = (u8)w + 1;
+        instruction->source = instruction->operands.imm;
+      }
       break;
     case _GRP2:
       instruction->mnemonic = grp2_mnemonics[op_bits];
@@ -853,7 +859,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->s_pos = 1; // not true for the logic ops (AND/OR/XOR)
       field_positions->reg_pos = -1;
-    } else if (lo >= 5 && lo < 8) {
+    } else if (lo >= 4 && lo < 6) {
+      instruction->mnemonic = TEST;
+      instruction->has_mod_rm = true;
+    } else if (lo >= 6 && lo < 8) {
       instruction->mnemonic = XCHG;
       instruction->has_mod_rm = true;
     } else if (lo >= 8 && lo < 0xD) {
@@ -910,6 +919,9 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
       field_values->d = (lo < 2) ? 1 : 0;
+    } else if (lo >= 8 && lo < 0xA) {
+      instruction->mnemonic = TEST;
+      set_arithmetic_imm_to_acc_settings(instruction);
     }
     break;
   case 0xB:
