@@ -168,6 +168,21 @@ typedef enum Mnemonic {
   SHR,
   SAR,
 
+  // String instructions
+  MOVSB,
+  MOVSW,
+  CMPSB,
+  CMPSW,
+  STOSB,
+  STOSW,
+  LODSB,
+  LODSW,
+  SCASB,
+  SCASW,
+
+  REP,
+  REPNZ,
+
   // Placeholders that get resolved after reading second byte
   _IMMED = -5,
   _SHIFT,
@@ -204,10 +219,12 @@ const char *flag_transfer_strs[] = {
 };
 
 const char *uncategorised_mnemonic_strs[] = {
-    "mov", "inc",  "dec",  "push", "pop", "call", "jmp",  "xchg", "in",
-    "out", "xlat", "lea",  "lds",  "les", "daa",  "aaa",  "das",  "aas",
-    "cbw", "cwd",  "test", "not",  "neg", "mul",  "imul", "div",  "idiv",
-    "aam", "aad",  "rol",  "ror",  "rcl", "rcr",  "shl",  "shr",  "sar",
+    "mov",   "inc",   "dec",   "push",  "pop",   "call",  "jmp",   "xchg",
+    "in",    "out",   "xlat",  "lea",   "lds",   "les",   "daa",   "aaa",
+    "das",   "aas",   "cbw",   "cwd",   "test",  "not",   "neg",   "mul",
+    "imul",  "div",   "idiv",  "aam",   "aad",   "rol",   "ror",   "rcl",
+    "rcr",   "shl",   "shr",   "sar",   "movsb", "movsw", "cmpsb", "cmpsw",
+    "stosb", "stosw", "lodsb", "lodsw", "scasb", "scasw", "rep",   "repnz",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -251,14 +268,16 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   exit(1);
 }
 
+// TODO: replace this with something sane whose size doesn't depend on the
+// maximum offset value needed to be stored...
 typedef struct JumpTable {
   // index 0 -> N: least significant -> most significant
-  u64 bitfield[8];
+  u64 bitfield[16];
 } JumpTable;
 
 JumpTable make_default_jump_table() {
   return (JumpTable){
-      .bitfield = {0, 0, 0, 0, 0, 0, 0, 0},
+      .bitfield = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
   };
 }
 
@@ -944,9 +963,17 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
       field_values->d = (lo < 2) ? 1 : 0;
+    } else if (lo < 8) {
+      instruction->mnemonic = (Mnemonic)(MOVSB + lo - 4);
+      instruction->num_operands = 0;
+      return;
     } else if (lo >= 8 && lo < 0xA) {
       instruction->mnemonic = TEST;
       set_arithmetic_imm_to_acc_settings(instruction);
+    } else {
+      instruction->mnemonic = (Mnemonic)(STOSB + lo - 0xA);
+      instruction->num_operands = 0;
+      return;
     }
     break;
   case 0xB:
@@ -1033,7 +1060,11 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     }
     break;
   case 0xF:
-    if (lo >= 6 && lo < 8) {
+    if (lo >= 2 && lo < 4) {
+      instruction->mnemonic = (lo == 2) ? REPNZ : REP;
+      instruction->num_operands = 0;
+      return;
+    } else if (lo >= 6 && lo < 8) {
       instruction->mnemonic = _GRP1;
       instruction->has_mod_rm = true;
       instruction->num_operands = 1;
@@ -1210,6 +1241,7 @@ i32 main(int arg_count, char *args[]) {
 
   char asm_instructions[512][128];
   u32 instruction_offsets[512];
+  bool instruction_is_rep[512];
 
   while ((curr_byte_or_eof = get_next_byte_or_eof(fp, &byte_index)) != EOF) {
     first_byte = (u8)curr_byte_or_eof;
@@ -1232,12 +1264,16 @@ i32 main(int arg_count, char *args[]) {
       fprint_instruction_debug(stderr, &curr_instruction);
     }
 
+    instruction_is_rep[instruction_count] =
+        curr_instruction.mnemonic == REP || curr_instruction.mnemonic == REPNZ;
+
     snprint_instruction_asm(asm_instructions[instruction_count], 127,
                             &curr_instruction);
     fprintf(stderr, "Instruction ASM:\n%s\n",
             asm_instructions[instruction_count]);
 
     instruction_count++;
+    fprintf(stderr, "Instruction count: %d\n", instruction_count);
   }
 
   fprintf(stderr, "=========================================\n");
@@ -1247,7 +1283,11 @@ i32 main(int arg_count, char *args[]) {
     if (jump_table_contains_offset(&jump_table, offset)) {
       fprintf(stdout, "label_%u:\n", offset);
     }
-    fprintf(stdout, "%s\n", asm_instructions[i]);
+    if (!instruction_is_rep[i]) {
+      fprintf(stdout, "%s\n", asm_instructions[i]);
+    } else {
+      fprintf(stdout, "%s ", asm_instructions[i]);
+    }
   }
 
   if (fp) {
