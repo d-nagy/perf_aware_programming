@@ -205,6 +205,8 @@ typedef enum Mnemonic {
   RET,
   RETF,
 
+  LOCK,
+
   // Placeholders that get resolved after reading second byte
   _IMMED = -5,
   _SHIFT,
@@ -245,7 +247,7 @@ const char *uncategorised_mnemonic_strs[] = {
     "ror",     "rcl",   "rcr",   "shl",   "shr",   "sar",   "movsb",    "movsw",
     "cmpsb",   "cmpsw", "stosb", "stosw", "lodsb", "lodsw", "scasb",    "scasw",
     "rep",     "repnz", "hlt",   "cmc",   "clc",   "stc",   "cli",      "sti",
-    "cld",     "std",   "wait",  "ret",   "retf",
+    "cld",     "std",   "wait",  "ret",   "retf",  "lock",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -1122,7 +1124,11 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     }
     break;
   case 0xF:
-    if (lo >= 2 && lo < 4) {
+    if (lo == 0) {
+      instruction->mnemonic = LOCK;
+      instruction->num_operands = 0;
+      return;
+    } else if (lo >= 2 && lo < 4) {
       instruction->mnemonic = (lo == 2) ? REPNZ : REP;
       instruction->num_operands = 0;
       return;
@@ -1314,7 +1320,7 @@ i32 main(int arg_count, char *args[]) {
 
   char asm_instructions[512][128];
   u32 instruction_offsets[512];
-  bool instruction_is_rep[512];
+  bool is_prefix_instruction[512];
 
   while ((curr_byte_or_eof = get_next_byte_or_eof(fp, &byte_index)) != EOF) {
     first_byte = (u8)curr_byte_or_eof;
@@ -1337,8 +1343,9 @@ i32 main(int arg_count, char *args[]) {
       fprint_instruction_debug(stderr, &curr_instruction);
     }
 
-    instruction_is_rep[instruction_count] =
-        curr_instruction.mnemonic == REP || curr_instruction.mnemonic == REPNZ;
+    is_prefix_instruction[instruction_count] =
+        curr_instruction.mnemonic == REP ||
+        curr_instruction.mnemonic == REPNZ || curr_instruction.mnemonic == LOCK;
 
     snprint_instruction_asm(asm_instructions[instruction_count], 127,
                             &curr_instruction);
@@ -1356,7 +1363,7 @@ i32 main(int arg_count, char *args[]) {
     if (jump_table_contains_offset(&jump_table, offset)) {
       fprintf(stdout, "label_%u:\n", offset);
     }
-    if (!instruction_is_rep[i]) {
+    if (!is_prefix_instruction[i]) {
       fprintf(stdout, "%s\n", asm_instructions[i]);
     } else {
       fprintf(stdout, "%s ", asm_instructions[i]);
