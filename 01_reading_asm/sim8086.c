@@ -392,7 +392,7 @@ typedef struct Instruction {
   u8 disp_bytes;
   u8 imm_bytes;
   bool needs_immediate;
-  bool conditional_jump;
+  bool short_jump;
   u8 num_operands;
   ExplicitSizeMode explicit_size_mode;
   const char *explicit_size_str;
@@ -417,7 +417,7 @@ Instruction make_default_initialised_instruction() {
       .needs_immediate = false,
       .explicit_size_mode = NONE,
       .explicit_size_str = NULL,
-      .conditional_jump = false,
+      .short_jump = false,
       .num_operands = 2, // common case
       .offset = 0,
       .operands =
@@ -457,7 +457,7 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "  needs_immediate:    %d\n"
           "  explicit_size_mode: %d\n"
           "  explicit_size_str:  '%s'\n"
-          "  conditional_jump:   %d\n"
+          "  jump_to_label:      %d\n"
           "  num_operands:       %hhu\n"
           "  operands:\n"
           "    reg:              '%s', %p\n"
@@ -488,7 +488,7 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           instruction->direct_addressing, instruction->disp_bytes,
           instruction->imm_bytes, instruction->needs_immediate,
           instruction->explicit_size_mode, instruction->explicit_size_str,
-          instruction->conditional_jump, instruction->num_operands,
+          instruction->short_jump, instruction->num_operands,
           instruction->operands.reg, instruction->operands.reg,
           instruction->operands.mem, instruction->operands.mem,
           instruction->operands.imm, instruction->operands.imm,
@@ -646,8 +646,7 @@ void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
                      JumpTable *jump_table) {
   OperandStrings *operands = &(instruction->operands);
 
-  // Handle conditional jumps
-  if (instruction->conditional_jump) {
+  if (instruction->short_jump) {
     // Next byte is an 8-bit *signed* instruction pointer increment
     u8 ip_inc =
         get_next_byte(fp, byte_index, "IP increment for conditional jump");
@@ -911,7 +910,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   case 7:
     // conditional jumps
     instruction->mnemonic = (Mnemonic)first_byte;
-    instruction->conditional_jump = true;
+    instruction->short_jump = true;
     instruction->num_operands = 1;
     // These instructions have no fields so return directly
     return;
@@ -1070,7 +1069,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     if (lo <= 3) {
       // conditional jumps
       instruction->mnemonic = (Mnemonic)first_byte;
-      instruction->conditional_jump = true;
+      instruction->short_jump = true;
       instruction->num_operands = 1;
       // These instructions have no fields and just a single operand, so
       // return directly
@@ -1098,6 +1097,12 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
         instruction->dest =
             (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
       }
+    } else if (lo == 0xB) {
+      instruction->mnemonic = JMP;
+      instruction->short_jump = true;
+      instruction->num_operands = 1;
+      // These instructions have no fields so return directly
+      return;
     }
     break;
   case 0xF:
