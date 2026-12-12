@@ -202,6 +202,9 @@ typedef enum Mnemonic {
   STD,
   WAIT,
 
+  RET,
+  RETF,
+
   // Placeholders that get resolved after reading second byte
   _IMMED = -5,
   _SHIFT,
@@ -242,7 +245,7 @@ const char *uncategorised_mnemonic_strs[] = {
     "ror",     "rcl",   "rcr",   "shl",   "shr",   "sar",   "movsb",    "movsw",
     "cmpsb",   "cmpsw", "stosb", "stosw", "lodsb", "lodsw", "scasb",    "scasw",
     "rep",     "repnz", "hlt",   "cmc",   "clc",   "stc",   "cli",      "sti",
-    "cld",     "std",   "wait",
+    "cld",     "std",   "wait",  "ret",   "retf",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -794,6 +797,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
                    Instruction *instruction) {
   u8 hi = (first_byte & 0xF0) >> 4;
   u8 lo = first_byte & 0x0F;
+  u8 lo_mod8 = lo % 8;
 
   FieldStartPositions *field_positions = &(instruction->field_positions);
   FieldValues *field_values = &(instruction->field_values);
@@ -1013,7 +1017,20 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     field_positions->reg_pos = 0;
     break;
   case 0xC:
-    if (lo == 4 || lo == 5) {
+    if (lo_mod8 >= 2 && lo_mod8 < 4) {
+      instruction->mnemonic = (lo > 8) ? RETF : RET;
+      if (lo_mod8 % 2) {
+        instruction->num_operands = 0;
+        return;
+      }
+      instruction->num_operands = 1;
+      instruction->needs_immediate = true;
+      instruction->imm_bytes = 2;
+      instruction->dest = instruction->operands.imm;
+      field_positions->w_pos = -1;
+      field_positions->d_pos = -1;
+      field_positions->reg_pos = -1;
+    } else if (lo == 4 || lo == 5) {
       instruction->mnemonic = (lo == 4) ? LES : LDS;
       instruction->has_mod_rm = true;
       field_positions->w_pos = -1;
@@ -1075,7 +1092,6 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       // return directly
       return;
     }
-    u8 lo_mod8 = lo % 8;
     if (lo_mod8 >= 4 && lo_mod8 < 8) {
       field_values->reg = _ACC;
       field_positions->d_pos = -1;
