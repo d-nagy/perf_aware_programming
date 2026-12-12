@@ -129,7 +129,13 @@ typedef enum Mnemonic {
   SAHF = 0x9E,
   LAHF = 0x9F,
 
-  MOV,
+  // Interrupt instructions are numbered by their opcode
+  INT3 = 0xCC,
+  INT = 0XCD,
+  INTO = 0XCE,
+  IRET = 0XCF,
+
+  MOV = 0x100, // start numbering above the opcode range
   INC,
   DEC,
   PUSH,
@@ -211,12 +217,9 @@ const char *conditional_transfer_strs[] = {
     "jp", "jnp", "jl", "jnl", "jle", "jnle", "loopnz", "loopz", "loop", "jcxz",
 };
 
-const char *flag_transfer_strs[] = {
-    "pushf",
-    "popf",
-    "sahf",
-    "lahf",
-};
+const char *flag_transfer_strs[] = {"pushf", "popf", "sahf", "lahf"};
+
+const char *interrupt_strs[] = {"int3", "int", "into", "iret"};
 
 const char *uncategorised_mnemonic_strs[] = {
     "mov",   "inc",   "dec",   "push",  "pop",   "call",  "jmp",   "xchg",
@@ -242,6 +245,10 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
 
   if (mnemonic >= PUSHF && mnemonic <= LAHF) {
     return flag_transfer_strs[mnemonic - PUSHF];
+  }
+
+  if (mnemonic >= INT3 && mnemonic <= IRET) {
+    return interrupt_strs[mnemonic - INT3];
   }
 
   if (mnemonic >= MOV) {
@@ -953,6 +960,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->num_operands = 0;
       return;
     }
+    break;
   case 0xA:
     if (lo < 4) {
       // mem <-> accumulator
@@ -1004,6 +1012,20 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->explicit_size_mode = ON_IMMEDIATE;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
+    } else if (lo >= 0xC) {
+      instruction->mnemonic = (Mnemonic)first_byte;
+      if (instruction->mnemonic == INT) {
+        instruction->needs_immediate = true;
+        instruction->imm_bytes = 1;
+        instruction->dest = instruction->operands.imm;
+        instruction->num_operands = 1;
+        field_positions->d_pos = -1;
+        field_positions->w_pos = -1;
+        field_positions->reg_pos = -1;
+      } else {
+        instruction->num_operands = 0;
+        return;
+      }
     }
     break;
   case 0xD:
