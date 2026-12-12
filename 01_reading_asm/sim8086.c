@@ -141,7 +141,9 @@ typedef enum Mnemonic {
   PUSH,
   POP,
   CALL,
+  CALL_FAR,
   JMP,
+  JMP_FAR,
   XCHG,
   IN,
   OUT,
@@ -216,7 +218,7 @@ const Mnemonic grp1_mnemonics[] = {
 };
 
 const Mnemonic grp2_mnemonics[] = {
-    INC, DEC, CALL, CALL, JMP, JMP, PUSH, _NO_MNEMONIC,
+    INC, DEC, CALL, CALL_FAR, JMP, JMP_FAR, PUSH, _NO_MNEMONIC,
 };
 
 const char *arithmetic_strs[] = {
@@ -233,14 +235,14 @@ const char *flag_transfer_strs[] = {"pushf", "popf", "sahf", "lahf"};
 const char *interrupt_strs[] = {"int3", "int", "into", "iret"};
 
 const char *uncategorised_mnemonic_strs[] = {
-    "mov",   "inc",   "dec",   "push",  "pop",   "call",  "jmp",   "xchg",
-    "in",    "out",   "xlat",  "lea",   "lds",   "les",   "daa",   "aaa",
-    "das",   "aas",   "cbw",   "cwd",   "test",  "not",   "neg",   "mul",
-    "imul",  "div",   "idiv",  "aam",   "aad",   "rol",   "ror",   "rcl",
-    "rcr",   "shl",   "shr",   "sar",   "movsb", "movsw", "cmpsb", "cmpsw",
-    "stosb", "stosw", "lodsb", "lodsw", "scasb", "scasw", "rep",   "repnz",
-    "hlt",   "cmc",   "clc",   "stc",   "cli",   "sti",   "cld",   "std",
-    "wait",
+    "mov",     "inc",   "dec",   "push",  "pop",   "call",  "call far", "jmp",
+    "jmp far", "xchg",  "in",    "out",   "xlat",  "lea",   "lds",      "les",
+    "daa",     "aaa",   "das",   "aas",   "cbw",   "cwd",   "test",     "not",
+    "neg",     "mul",   "imul",  "div",   "idiv",  "aam",   "aad",      "rol",
+    "ror",     "rcl",   "rcr",   "shl",   "shr",   "sar",   "movsb",    "movsw",
+    "cmpsb",   "cmpsw", "stosb", "stosw", "lodsb", "lodsw", "scasb",    "scasw",
+    "rep",     "repnz", "hlt",   "cmc",   "clc",   "stc",   "cli",      "sti",
+    "cld",     "std",   "wait",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
