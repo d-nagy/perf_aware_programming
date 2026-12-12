@@ -189,6 +189,17 @@ typedef enum Mnemonic {
   REP,
   REPNZ,
 
+  // Processor control instructions
+  HLT,
+  CMC,
+  CLC,
+  STC,
+  CLI,
+  STI,
+  CLD,
+  STD,
+  WAIT,
+
   // Placeholders that get resolved after reading second byte
   _IMMED = -5,
   _SHIFT,
@@ -228,6 +239,8 @@ const char *uncategorised_mnemonic_strs[] = {
     "imul",  "div",   "idiv",  "aam",   "aad",   "rol",   "ror",   "rcl",
     "rcr",   "shl",   "shr",   "sar",   "movsb", "movsw", "cmpsb", "cmpsw",
     "stosb", "stosw", "lodsb", "lodsw", "scasb", "scasw", "rep",   "repnz",
+    "hlt",   "cmc",   "clc",   "stc",   "cli",   "sti",   "cld",   "std",
+    "wait",
 };
 
 const char *get_mnemonic_str(Mnemonic mnemonic) {
@@ -954,6 +967,10 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
       instruction->mnemonic = CWD;
       instruction->num_operands = 0;
       return;
+    } else if (lo == 0xB) {
+      instruction->mnemonic = WAIT;
+      instruction->num_operands = 0;
+      return;
     } else if (lo >= 0xC) {
       // Flag transfer instructions
       instruction->mnemonic = (Mnemonic)first_byte;
@@ -1102,6 +1119,17 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
         field_positions->w_pos = -1;
         field_values->w = 1;
       }
+    } else if (lo == 1) {
+      // TODO: lock
+    } else {
+      // processor control instructions
+      instruction->num_operands = 0;
+      if (lo < 6) {
+        instruction->mnemonic = (Mnemonic)(HLT + lo - 4);
+      } else if (lo >= 8) {
+        instruction->mnemonic = (Mnemonic)(CLC + lo - 8);
+      }
+      return;
     }
     break;
   }
