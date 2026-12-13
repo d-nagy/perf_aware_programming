@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define MAX_INSTRUCTIONS 512
+#define JUMP_TABLE_MAX_LEN 128
+
 typedef unsigned char u8;
 typedef signed char i8;
 
@@ -12,6 +15,7 @@ typedef unsigned int u32;
 typedef int i32;
 
 typedef unsigned long u64;
+typedef long i64;
 
 typedef bool bit;
 
@@ -300,29 +304,53 @@ const char *get_mnemonic_str(Mnemonic mnemonic) {
   exit(1);
 }
 
-// TODO: replace this with something sane whose size doesn't depend on the
-// maximum offset value needed to be stored...
-typedef struct JumpTable {
-  // index 0 -> N: least significant -> most significant
-  u64 bitfield[16];
-} JumpTable;
+struct JumpTableArray {
+  u16 table[JUMP_TABLE_MAX_LEN];
+  size_t len;
+} jump_table = {
+    .table = {0},
+    .len = 0,
+};
+typedef struct JumpTableArray JumpTableArray;
 
-JumpTable make_default_jump_table() {
-  return (JumpTable){
-      .bitfield = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-  };
+// Return index or JUMP_TABLE_MAX_LEN if offset is not present
+size_t jump_table_offset_index(u16 offset) {
+  size_t idx = 0;
+  while (idx < jump_table.len && jump_table.table[idx] != offset) {
+    idx++;
+  }
+  return (idx < jump_table.len) ? idx : JUMP_TABLE_MAX_LEN;
 }
 
-bool jump_table_contains_offset(JumpTable *jump_table, u32 offset) {
-  u64 mask = 1lu << (offset % 64);
-  return (bool)(jump_table->bitfield[offset / 64] & mask);
-}
+// Insert offset if its not present, preserving ascending order of offsets.
+//
+// Fine for small arrays like in the homework. For larger disassemblies,
+// a more efficient sorting strategy or completely different jump table
+// structure would be needed.
+void add_jump_offset(u16 offset) {
+  if (jump_table.len == 0) {
+    jump_table.table[jump_table.len++] = offset;
+    return;
+  }
 
-void add_jump_offset(JumpTable *jump_table, u32 offset) {
-  u64 mask = 1lu << (offset % 64);
-  size_t index = offset / 64;
-  if ((jump_table->bitfield[index] & mask) == 0) {
-    jump_table->bitfield[index] |= mask;
+  if (jump_table.len >= JUMP_TABLE_MAX_LEN) {
+    fprintf(stderr, "Jump table full: cannot add new entry.\nExiting.\n");
+    exit(1);
+  }
+
+  size_t insert_idx = 0;
+  while (insert_idx < jump_table.len && jump_table.table[insert_idx] < offset) {
+    insert_idx++;
+  }
+
+  if (jump_table.table[insert_idx] != offset) {
+    size_t shift_idx = jump_table.len - 1;
+    while (shift_idx != (size_t)-1 && shift_idx >= insert_idx) {
+      jump_table.table[shift_idx + 1] = jump_table.table[shift_idx];
+      shift_idx--;
+    }
+    jump_table.table[insert_idx] = offset;
+    jump_table.len++;
   }
 }
 
@@ -379,20 +407,38 @@ struct FieldValues {
 };
 typedef struct FieldValues FieldValues;
 
-typedef struct OperandStrings {
+typedef struct Operands {
   char reg[16];
   char mem[32];
   char imm[32];
-  char label[32];
-} OperandStrings;
+  union JumpOperandData {
+    struct LabelData {
+      u16 dest_offset;
+      i16 inc;
+    } label;
+    struct FarAddressData {
+      u16 new_ip;
+      u16 new_cs;
+    } far_addr;
+  } jump_data;
+} Operands;
+typedef union JumpOperandData JumpOperandData;
 
 typedef enum ExplicitSizeMode {
-  NONE,
+  NO_EXPLICIT_SIZE,
   ON_IMMEDIATE,
   ON_MEM_ADDR,
 } ExplicitSizeMode;
 
 const char *explicit_sizes[] = {"byte", "word"};
+
+typedef enum JumpMode {
+  NOT_A_JUMP,
+  INDIRECT,
+  DIRECT_SHORT,
+  DIRECT_NEAR,
+  DIRECT_FAR,
+} JumpMode;
 
 typedef struct Instruction {
   Mnemonic mnemonic;
@@ -403,15 +449,15 @@ typedef struct Instruction {
   u8 disp_bytes;
   u8 imm_bytes;
   bool needs_immediate;
-  bool short_jump;
-  u8 num_operands;
   bool reg_is_sr;
+  u8 num_operands;
+  JumpMode jump_mode;
   ExplicitSizeMode explicit_size_mode;
-  const char *explicit_size_str;
-  u32 offset;
   Reg segment_prefix;
+  u16 offset;
+  const char *explicit_size_str;
   FieldValues field_values;
-  OperandStrings operands;
+  Operands operands;
   // TODO: maybe figure out something more generic than dest/source
   const char *dest;
   const char *source;
@@ -429,18 +475,18 @@ Instruction make_default_initialised_instruction() {
       .imm_bytes = 0,
       .needs_immediate = false,
       .reg_is_sr = false,
-      .explicit_size_mode = NONE,
+      .explicit_size_mode = NO_EXPLICIT_SIZE,
       .explicit_size_str = NULL,
-      .short_jump = false,
+      .jump_mode = NOT_A_JUMP,
       .num_operands = 2, // common case
       .offset = 0,
       .segment_prefix = _NO_REG,
       .operands =
-          (OperandStrings){
+          (Operands){
               .reg = {0},
               .mem = {0},
               .imm = {0},
-              .label = {0},
+              .jump_data.label = {.dest_offset = 0, .inc = 0},
           },
       .dest = NULL,
       .source = NULL,
@@ -473,14 +519,16 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "  reg_is_sr:          %d\n"
           "  explicit_size_mode: %d\n"
           "  explicit_size_str:  '%s'\n"
-          "  short_jump:         %d\n"
+          "  jump_mode:          %d\n"
           "  segment_prefix:     %s\n"
           "  num_operands:       %hhu\n"
           "  operands:\n"
           "    reg:              '%s', %p\n"
           "    mem:              '%s', %p\n"
           "    imm:              '%s', %p\n"
-          "    label:            '%s', %p\n"
+          "    label:\n"
+          "      dest_offset:    %hu\n"
+          "      inc:            %hd\n"
           "  dest:               '%s', %p\n"
           "  source:             '%s', %p\n"
           "}\n",
@@ -505,12 +553,13 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           instruction->direct_addressing, instruction->disp_bytes,
           instruction->imm_bytes, instruction->needs_immediate,
           instruction->reg_is_sr, instruction->explicit_size_mode,
-          instruction->explicit_size_str, instruction->short_jump,
+          instruction->explicit_size_str, instruction->jump_mode,
           get_reg_str(instruction->segment_prefix), instruction->num_operands,
           instruction->operands.reg, instruction->operands.reg,
           instruction->operands.mem, instruction->operands.mem,
           instruction->operands.imm, instruction->operands.imm,
-          instruction->operands.label, instruction->operands.label,
+          instruction->operands.jump_data.label.dest_offset,
+          instruction->operands.jump_data.label.inc,
           (instruction->dest != NULL) ? instruction->dest : "<NULL>",
           (instruction->dest != NULL) ? instruction->dest : 0,
           (instruction->source != NULL) ? instruction->source : "<NULL>",
@@ -524,8 +573,22 @@ void snprint_instruction_asm(char *__restrict __s, size_t __maxlen,
     snprintf(__s, __maxlen, "%s", get_mnemonic_str(instruction->mnemonic));
     return;
   case 1:
-    snprintf(__s, __maxlen, "%s %s", get_mnemonic_str(instruction->mnemonic),
-             instruction->dest);
+    switch (instruction->jump_mode) {
+    case DIRECT_SHORT:
+    case DIRECT_NEAR:
+      // label has to be determined later
+      snprintf(__s, __maxlen, "%s", get_mnemonic_str(instruction->mnemonic));
+      break;
+    case DIRECT_FAR:
+      snprintf(__s, __maxlen, "%s %hu:%hu",
+               get_mnemonic_str(instruction->mnemonic),
+               instruction->operands.jump_data.far_addr.new_cs,
+               instruction->operands.jump_data.far_addr.new_ip);
+      break;
+    default:
+      snprintf(__s, __maxlen, "%s %s", get_mnemonic_str(instruction->mnemonic),
+               instruction->dest);
+    }
     return;
   case 2:
     snprintf(__s, __maxlen, "%s %s, %s",
@@ -541,7 +604,7 @@ void snprint_instruction_asm(char *__restrict __s, size_t __maxlen,
 }
 
 // TODO: stop with this nonsense. Lets read the entire file into memory.
-i32 get_next_byte_or_eof(FILE *fp, u32 *byte_index) {
+i32 get_next_byte_or_eof(FILE *fp, u16 *byte_index) {
   i32 next_byte = fgetc(fp);
   if (next_byte != EOF) {
     fprintf(stderr, "byte %2u: 0b%08b (%#x, %d)\n", (*byte_index)++,
@@ -550,7 +613,7 @@ i32 get_next_byte_or_eof(FILE *fp, u32 *byte_index) {
   return next_byte;
 }
 
-u8 get_next_byte(FILE *fp, u32 *byte_index, const char *decode_desc) {
+u8 get_next_byte(FILE *fp, u16 *byte_index, const char *decode_desc) {
   assert((decode_desc != NULL) && "null string passed to get_next_byte");
   i32 next_byte = get_next_byte_or_eof(fp, byte_index);
   if (next_byte == EOF) {
@@ -561,7 +624,7 @@ u8 get_next_byte(FILE *fp, u32 *byte_index, const char *decode_desc) {
   return (u8)next_byte;
 }
 
-u16 get_next_word(FILE *fp, u32 *byte_index, const char *decode_desc) {
+u16 get_next_word(FILE *fp, u16 *byte_index, const char *decode_desc) {
   u16 result = get_next_byte(fp, byte_index, decode_desc);
   result += ((u16)(get_next_byte(fp, byte_index, decode_desc))) << 8;
   return result;
@@ -589,7 +652,7 @@ u16 extract_bits(u16 all_bits, u8 num_bits, u8 start_pos) {
 //  2. Segment prefix (es:, cs:, ss:, ds:)
 void format_mem_addr_str(Instruction *instruction) {
   FieldValues *field_values = &instruction->field_values;
-  OperandStrings *operands = &instruction->operands;
+  Operands *operands = &instruction->operands;
   size_t addr_str_index = 0;
 
   if (instruction->explicit_size_mode == ON_MEM_ADDR) {
@@ -705,22 +768,37 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   return;
 }
 
-void decode_operands(FILE *fp, u32 *byte_index, Instruction *instruction,
-                     JumpTable *jump_table) {
-  OperandStrings *operands = &(instruction->operands);
+void decode_operands(FILE *fp, u16 *byte_index, Instruction *instruction) {
+  Operands *operands = &(instruction->operands);
 
-  if (instruction->short_jump) {
-    // Next byte is an 8-bit *signed* instruction pointer increment
-    u8 ip_inc =
-        get_next_byte(fp, byte_index, "IP increment for conditional jump");
+  if (instruction->jump_mode > INDIRECT) {
+    u16 jump_offset = 0;
 
-    // +2 is for the length of the current instruction in bytes
-    u32 jump_offset = instruction->offset + 2 + (u32)(i8)ip_inc;
-    add_jump_offset(jump_table, jump_offset);
+    switch (instruction->jump_mode) {
+    case DIRECT_SHORT:
+      u8 ip_inc8 = get_next_byte(fp, byte_index, "8-bit IP increment for jump");
+      jump_offset = instruction->offset + 2 + (u16)(i8)ip_inc8;
+      operands->jump_data.label.inc = (i8)ip_inc8;
+      break;
+    case DIRECT_NEAR:
+      u16 ip_inc16 =
+          get_next_word(fp, byte_index, "16-bit IP increment for jump");
+      jump_offset = instruction->offset + 3 + (u16)(i16)ip_inc16;
+      operands->jump_data.label.inc = (i16)ip_inc16;
+      break;
+    case DIRECT_FAR:
+      u16 new_ip = get_next_word(fp, byte_index,
+                                 "16-bit IP value for intersegment jump");
+      u16 new_cs = get_next_word(fp, byte_index,
+                                 "16-bit CS value for intersegment jump");
+      operands->jump_data.far_addr.new_ip = new_ip;
+      operands->jump_data.far_addr.new_cs = new_cs;
+      return;
+    default:
+    }
 
-    // TODO: don't repeat hardcoded label format here and in main()
-    snprintf(operands->label, 31, "label_%u  ; inc: %hhd", jump_offset, ip_inc);
-    instruction->dest = operands->label;
+    operands->jump_data.label.dest_offset = jump_offset;
+    add_jump_offset(jump_offset);
     return;
   }
 
@@ -832,7 +910,7 @@ void set_arithmetic_imm_to_acc_settings(Instruction *instruction) {
   instruction->field_positions.reg_pos = -1;
 }
 
-void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
+void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
                    Instruction *instruction) {
   u8 hi = (first_byte & 0xF0) >> 4;
   u8 lo = first_byte & 0x0F;
@@ -973,7 +1051,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   case 7:
     // conditional jumps
     instruction->mnemonic = (Mnemonic)first_byte;
-    instruction->short_jump = true;
+    instruction->jump_mode = DIRECT_SHORT;
     instruction->num_operands = 1;
     // These instructions have no fields so return directly
     return;
@@ -1034,6 +1112,11 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     } else if (lo == 9) {
       instruction->mnemonic = CWD;
       instruction->num_operands = 0;
+      return;
+    } else if (lo == 0xA) {
+      instruction->mnemonic = CALL;
+      instruction->jump_mode = DIRECT_FAR;
+      instruction->num_operands = 1;
       return;
     } else if (lo == 0xB) {
       instruction->mnemonic = WAIT;
@@ -1149,7 +1232,7 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
     if (lo <= 3) {
       // conditional jumps
       instruction->mnemonic = (Mnemonic)first_byte;
-      instruction->short_jump = true;
+      instruction->jump_mode = DIRECT_SHORT;
       instruction->num_operands = 1;
       // These instructions have no fields and just a single operand, so
       // return directly
@@ -1176,9 +1259,14 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
         instruction->dest =
             (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
       }
+    } else if (lo >= 8 && lo < 0xB) {
+      instruction->mnemonic = (lo == 8) ? CALL : JMP;
+      instruction->jump_mode = (lo == 0xA) ? DIRECT_FAR : DIRECT_NEAR;
+      instruction->num_operands = 1;
+      return;
     } else if (lo == 0xB) {
       instruction->mnemonic = JMP;
-      instruction->short_jump = true;
+      instruction->jump_mode = DIRECT_SHORT;
       instruction->num_operands = 1;
       // These instructions have no fields so return directly
       return;
@@ -1209,8 +1297,6 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
         field_positions->w_pos = -1;
         field_values->w = 1;
       }
-    } else if (lo == 1) {
-      // TODO: lock
     } else {
       // processor control instructions
       instruction->num_operands = 0;
@@ -1317,7 +1403,8 @@ void decode_opcode(FILE *fp, u32 *byte_index, u8 first_byte,
   // at the destination
 
   // Case 1:
-  if (instruction->explicit_size_mode != NONE && instruction->mnemonic == MOV) {
+  if (instruction->explicit_size_mode != NO_EXPLICIT_SIZE &&
+      instruction->mnemonic == MOV) {
     instruction->explicit_size_str = explicit_sizes[field_values->w];
   }
 
@@ -1376,17 +1463,20 @@ i32 main(int arg_count, char *args[]) {
 
   i32 curr_byte_or_eof;
   u8 first_byte;
-  u32 byte_index = 0;
-  u32 offset = 0;
-  u32 instruction_count = 0;
+  u16 byte_index = 0;
+  u16 offset = 0;
   i32 exit_status = 0;
 
   Instruction curr_instruction;
-  JumpTable jump_table = make_default_jump_table();
 
-  char asm_instructions[512][128];
-  u32 instruction_offsets[512];
-  bool is_prefix_instruction[512];
+  size_t instruction_count = 0;
+  char asm_instructions[MAX_INSTRUCTIONS][128];
+  u16 instruction_offsets[MAX_INSTRUCTIONS];
+  bool is_prefix_instruction[MAX_INSTRUCTIONS];
+  bool needs_label_instruction[MAX_INSTRUCTIONS];
+
+  size_t jump_operand_data_len = 0;
+  JumpOperandData jump_operand_data[MAX_INSTRUCTIONS];
 
   Reg segment_prefix = _NO_REG;
 
@@ -1407,7 +1497,7 @@ i32 main(int arg_count, char *args[]) {
     fprint_instruction_debug(stderr, &curr_instruction);
 
     if (curr_instruction.num_operands > 0) {
-      decode_operands(fp, &byte_index, &curr_instruction, &jump_table);
+      decode_operands(fp, &byte_index, &curr_instruction);
       fprintf(stderr, "Instruction after decode_operands: ");
       fprint_instruction_debug(stderr, &curr_instruction);
     }
@@ -1427,22 +1517,53 @@ i32 main(int arg_count, char *args[]) {
 
     snprint_instruction_asm(asm_instructions[instruction_count], 127,
                             &curr_instruction);
-    fprintf(stderr, "Instruction ASM:\n%s\n",
-            asm_instructions[instruction_count]);
+
+    needs_label_instruction[instruction_count] =
+        curr_instruction.jump_mode == DIRECT_SHORT ||
+        curr_instruction.jump_mode == DIRECT_NEAR;
+
+    if (needs_label_instruction[instruction_count]) {
+      fprintf(stderr, "Instruction ASM:\n%s <SHORT-LABEL>\n",
+              asm_instructions[instruction_count]);
+      jump_operand_data[jump_operand_data_len++] =
+          curr_instruction.operands.jump_data;
+    } else {
+      fprintf(stderr, "Instruction ASM:\n%s\n",
+              asm_instructions[instruction_count]);
+    }
 
     instruction_count++;
-    fprintf(stderr, "Instruction count: %d\n", instruction_count);
+    fprintf(stderr, "Instruction count: %lu\n", instruction_count);
   }
 
   fprintf(stderr, "=========================================\n");
 
-  for (u32 i = 0; i < instruction_count; i++) {
+  u16 max_offset = instruction_offsets[instruction_count - 1];
+  size_t jump_table_idx = 0;
+  size_t jump_operand_data_idx = 0;
+
+  for (size_t i = 0; i < instruction_count; i++) {
     offset = instruction_offsets[i];
-    if (jump_table_contains_offset(&jump_table, offset)) {
-      fprintf(stdout, "label_%u:\n", offset);
+
+    if (offset == jump_table.table[jump_table_idx]) {
+      fprintf(stdout, "label_%lu:\n", jump_table_idx++);
     }
+
     if (!is_prefix_instruction[i]) {
-      fprintf(stdout, "%s\n", asm_instructions[i]);
+      if (needs_label_instruction[i]) {
+        u16 dest_offset =
+            jump_operand_data[jump_operand_data_idx].label.dest_offset;
+        if (dest_offset > max_offset) {
+          fprintf(stdout, "%s %hu\n", asm_instructions[i], dest_offset);
+        } else {
+          fprintf(stdout, "%s label_%lu  ; inc: %hd\n", asm_instructions[i],
+                  jump_table_offset_index(dest_offset),
+                  jump_operand_data[jump_operand_data_idx].label.inc);
+        }
+        jump_operand_data_idx++;
+      } else {
+        fprintf(stdout, "%s\n", asm_instructions[i]);
+      }
     } else {
       fprintf(stdout, "%s ", asm_instructions[i]);
     }
