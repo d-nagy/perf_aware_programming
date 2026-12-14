@@ -318,6 +318,25 @@ const Mnemonic opcode_matrix[16][16] = {
      CLD, STD, _GRP2, _GRP2},
 };
 
+const bool mod_rm_matrix[16][16] = {
+    {1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0},
+    {1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0},
+    {1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0},
+    {1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0},
+    {0},
+    {0},
+    {0},
+    {0},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+    {0},
+    {0},
+    {0},
+    {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0},
+    {1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0},
+    {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1},
+};
+
 const Mnemonic immed_mnemonics[] = {
     ADD, OR, ADC, SBB, AND, SUB, XOR, CMP,
 };
@@ -399,14 +418,11 @@ struct FieldStartPositions {
   i8 d_pos;
   i8 s_pos;
   i8 v_pos;
-  i8 z_pos;
   i8 reg_pos;
-  i8 sr_pos;
 } DefaultFieldStartPositions = {
     // TODO: maybe make these all -1 by default to avoid confusion, even if it
     // requires slightly more work
-    .w_pos = 0,  .d_pos = 1,       .s_pos = -1,  .v_pos = -1,
-    .z_pos = -1, .reg_pos = 3 + 8, .sr_pos = -1,
+    .w_pos = 0, .d_pos = 1, .s_pos = -1, .v_pos = -1, .reg_pos = 3 + 8,
 };
 typedef struct FieldStartPositions FieldStartPositions;
 
@@ -415,7 +431,6 @@ struct FieldValues {
   bit d;
   bit s;
   bit v;
-  bit z;
   u8 mod;
   u8 rm;
   Reg reg;
@@ -427,7 +442,6 @@ struct FieldValues {
     .d = 0,
     .s = 0,
     .v = 0,
-    .z = 0,
     .mod = 0,
     .reg = _NO_REG,
     .rm = 0,
@@ -533,7 +547,6 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "  d:                  %#b, %hd\n"
           "  s:                  %#b, %hd\n"
           "  v:                  %#b, %hd\n"
-          "  z:                  %#b, %hd\n"
           "  reg:                %s, %hd\n"
           "  mod:                0b%02b\n"
           "  rm:                 0b%03b\n"
@@ -568,7 +581,6 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           instruction->field_values.d, instruction->field_positions.d_pos,
           instruction->field_values.s, instruction->field_positions.s_pos,
           instruction->field_values.v, instruction->field_positions.v_pos,
-          instruction->field_values.z, instruction->field_positions.z_pos,
           get_reg_str(instruction->field_values.reg),
           instruction->field_positions.reg_pos, instruction->field_values.mod,
           instruction->field_values.rm,
@@ -968,61 +980,41 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     exit(1);
   }
 
+  instruction->has_mod_rm = mod_rm_matrix[hi][lo];
+
   switch (hi) {
   case 0:
-    if (lo_mod8 < 4) {
-      instruction->has_mod_rm = true;
-    } else if (lo_mod8 < 6) {
-      set_arithmetic_imm_to_acc_settings(instruction);
-    } else {
-      // instruction->mnemonic = (lo == 7) ? POP : PUSH;
+  case 1:
+    if (lo_mod8 >= 6) {
       instruction->num_operands = 1;
       instruction->dest = instruction->operands.reg;
-      field_values->reg = (lo == 6) ? ES : CS;
+      if (hi % 2 == 0) {
+        field_values->reg = (lo < 8) ? ES : CS;
+      } else {
+        field_values->reg = (lo < 8) ? SS : DS;
+      }
       return;
     }
-    break;
-  case 1:
-    if (lo_mod8 < 4) {
-      instruction->has_mod_rm = true;
-    } else if (lo_mod8 < 6) {
+    if (lo_mod8 >= 4) {
       set_arithmetic_imm_to_acc_settings(instruction);
-    } else {
-      // instruction->mnemonic = (lo % 8 == 6) ? PUSH : POP;
-      instruction->num_operands = 1;
-      instruction->dest = instruction->operands.reg;
-      field_values->reg = (lo < 8) ? SS : DS;
-      return;
     }
     break;
   case 2:
-    if (lo_mod8 < 4) {
-      instruction->has_mod_rm = true;
-    } else if (lo_mod8 < 6) {
-      set_arithmetic_imm_to_acc_settings(instruction);
-    } else {
-      if (lo == 6) {
-        instruction->segment_prefix = ES;
-      } else if (lo == 0xE) {
-        instruction->segment_prefix = CS;
-      }
+  case 3:
+    if (lo_mod8 >= 6) {
       instruction->num_operands = 0;
+      if (lo_mod8 == 6) {
+        if (hi % 2 == 0) {
+          instruction->segment_prefix = (lo == 6) ? ES : CS;
+        } else {
+          instruction->segment_prefix = (lo == 6) ? SS : DS;
+        }
+      }
       return;
     }
-    break;
-  case 3:
-    if (lo_mod8 < 4) {
-      instruction->has_mod_rm = true;
-    } else if (lo_mod8 < 6) {
+
+    if (lo_mod8 >= 4) {
       set_arithmetic_imm_to_acc_settings(instruction);
-    } else {
-      if (lo == 6) {
-        instruction->segment_prefix = SS;
-      } else if (lo == 0xE) {
-        instruction->segment_prefix = DS;
-      }
-      instruction->num_operands = 0;
-      return;
     }
     break;
   case 4:
@@ -1037,7 +1029,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     instruction->num_operands = 1;
     return;
   case 8:
-    instruction->has_mod_rm = true;
     if (lo < 4) {
       // immediate -> reg/mem
       instruction->needs_immediate = true;
@@ -1110,7 +1101,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     }
 
     if (lo == 4 || lo == 5) {
-      instruction->has_mod_rm = true;
       field_positions->w_pos = -1;
       field_positions->d_pos = -1;
       field_values->w = 1; // no W bit, but lea only operates on 16-bit values
@@ -1124,7 +1114,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
         // immediate -> mem
         instruction->source = instruction->operands.imm;
         instruction->dest = instruction->operands.mem;
-        instruction->has_mod_rm = true;
         instruction->explicit_size_mode = ON_IMMEDIATE;
       } else {
         instruction->num_operands = 1;
@@ -1137,7 +1126,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 0xD:
     if (lo < 4) {
       // shifts
-      instruction->has_mod_rm = true;
       field_positions->d_pos = -1;
       field_positions->v_pos = 1;
       field_positions->reg_pos = -1;
@@ -1191,7 +1179,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     break;
   case 0xF:
     if (lo_mod8 == 6 || lo_mod8 == 7) {
-      instruction->has_mod_rm = true;
       instruction->num_operands = 1;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
@@ -1215,7 +1202,7 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       (instruction->has_mod_rm) ||
       (field_positions->w_pos > 7 || field_positions->d_pos > 7 ||
        field_positions->s_pos > 7 || field_positions->v_pos > 7 ||
-       field_positions->z_pos > 7 || field_positions->reg_pos > 7);
+       field_positions->reg_pos > 7);
 
   if (need_second_byte) {
     // TODO: somehow specify errors better - maybe generate a description from
@@ -1263,11 +1250,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       instruction->source = instruction->operands.imm;
       field_values->imm = 1;
     }
-  }
-
-  if (field_positions->z_pos >= 0) {
-    field_values->z =
-        (bit)extract_bits(search_bits, 1, (u8)field_positions->z_pos);
   }
 
   if (field_positions->reg_pos >= 0) {
