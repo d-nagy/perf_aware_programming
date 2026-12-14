@@ -22,8 +22,6 @@ typedef bool bit;
 void print_usage() { printf("usage: ./sim8086 <16-BIT x86 BINARY>\n"); }
 
 typedef enum Reg {
-  _NO_REG = -1,
-
   // W bit = 0
   AL = 0,
   CL = 1,
@@ -50,7 +48,8 @@ typedef enum Reg {
   SS,
   DS,
 
-  _ACC = -2 // placeholder, to be determined using w bit
+  _ACC = -2, // placeholder, to be determined using w bit
+  _NO_REG = -1,
 } Reg;
 
 const char *register_names[] = {
@@ -92,62 +91,10 @@ const char *get_reg_str(Reg reg) {
 }
 
 typedef enum Mnemonic {
-  _NO_MNEMONIC = -1,
-
-  // ADD/OR/ADC/SBB/AND/SUB/XOR/CMP are numbered by their "code" in imm ->
-  // reg/mem instructions
-  ADD = 0,
-  OR = 1,
-  ADC = 2,
-  SBB = 3,
-  AND = 4,
-  SUB = 5,
-  XOR = 6,
-  CMP = 7,
-
-  // Conditional jumps are numbered by their opcode
-  JO = 0x70,
-  JNO = 0x71,
-  JB = 0x72,   // alt: JNAE
-  JNB = 0x73,  // alt: JAE
-  JZ = 0x74,   // alt: JE
-  JNZ = 0x75,  // alt: JNE
-  JBE = 0x76,  // alt: JA
-  JNBE = 0x77, // alt: JNA
-  JS = 0x78,
-  JNS = 0x79,
-  JP = 0x7A,     // alt: JPE
-  JNP = 0x7B,    // alt: JPO
-  JL = 0x7C,     // alt: JNGE
-  JNL = 0x7D,    // alt: JGE
-  JLE = 0x7E,    // alt: JNG
-  JNLE = 0x7F,   // alt: JG
-  LOOPNZ = 0xE0, // alt: LOOPNE
-  LOOPZ = 0xE1,  // alt: LOOPE
-  LOOP = 0xE2,
-  JCXZ = 0xE3,
-
-  // Flag transfers are numbered by their opcode
-  PUSHF = 0x9C,
-  POPF = 0x9D,
-  SAHF = 0x9E,
-  LAHF = 0x9F,
-
-  // Interrupt instructions are numbered by their opcode
-  INT3 = 0xCC,
-  INT = 0XCD,
-  INTO = 0XCE,
-  IRET = 0XCF,
-
-  MOV = 0x100, // start numbering above the opcode range
-  INC,
-  DEC,
+  // Data transfer
+  MOV,
   PUSH,
   POP,
-  CALL,
-  CALL_FAR,
-  JMP,
-  JMP_FAR,
   XCHG,
   IN,
   OUT,
@@ -155,30 +102,50 @@ typedef enum Mnemonic {
   LEA,
   LDS,
   LES,
-  DAA,
+
+  // Flag transfer
+  LAHF,
+  SAHF,
+  PUSHF,
+  POPF,
+
+  // Arithmetic
+  ADD,
+  ADC,
+  INC,
   AAA,
-  DAS,
-  AAS,
-  CBW,
-  CWD,
-  TEST,
-  NOT,
+  DAA,
+  SUB,
+  SBB,
+  DEC,
   NEG,
+  CMP,
+  AAS,
+  DAS,
   MUL,
   IMUL,
+  AAM,
   DIV,
   IDIV,
-  AAM,
   AAD,
+  CBW,
+  CWD,
 
-  // Shift instructions
+  // Logic
+  NOT,
+  AND,
+  TEST,
+  OR,
+  XOR,
+
+  // Shifts
+  SHL, // alt: SAL
+  SHR,
+  SAR,
   ROL,
   ROR,
   RCL,
   RCR,
-  SHL, // alt: SAL
-  SHR,
-  SAR,
 
   // String instructions
   MOVSB,
@@ -191,11 +158,46 @@ typedef enum Mnemonic {
   LODSW,
   SCASB,
   SCASW,
-
   REP,
   REPNZ,
 
-  // Processor control instructions
+  // Control transfer
+  CALL,
+  CALL_FAR,
+  JMP,
+  JMP_FAR,
+  RET,
+  RETF,
+
+  // Condition jumps
+  JO,
+  JNO,
+  JB,   // alt: JNAE
+  JNB,  // alt: JAE
+  JZ,   // alt: JE
+  JNZ,  // alt: JNE
+  JBE,  // alt: JA
+  JNBE, // alt: JNA
+  JS,
+  JNS,
+  JP,     // alt: JPE
+  JNP,    // alt: JPO
+  JL,     // alt: JNGE
+  JNL,    // alt: JGE
+  JLE,    // alt: JNG
+  JNLE,   // alt: JG
+  LOOPNZ, // alt: LOOPNE
+  LOOPZ,  // alt: LOOPE
+  LOOP,
+  JCXZ,
+
+  // Interrupt
+  INT3,
+  INT,
+  INTO,
+  IRET,
+
+  // Processor control
   HLT,
   CMC,
   CLC,
@@ -205,14 +207,10 @@ typedef enum Mnemonic {
   CLD,
   STD,
   WAIT,
-
-  RET,
-  RETF,
-
   LOCK,
 
   // Segment override prefix
-  _SEGMENT = -7,
+  _SEGMENT = -100,
 
   // Placeholders that get resolved after reading second byte
   _IMMED,
@@ -221,7 +219,67 @@ typedef enum Mnemonic {
   _GRP2,
   _ESC, // Placeholder for ESC: NASM doesn't recognise this, so I've not
         // implemented it yet
+
+  _NO_MNEMONIC = -1,
 } Mnemonic;
+
+const char *mnemonic_strs[] = {
+    "mov",   "push",     "pop",    "xchg",    "in",    "out",   "xlat",
+    "lea",   "lds",      "les",
+
+    "lahf",  "sahf",     "pushf",  "popf",
+
+    "add",   "adc",      "inc",    "aaa",     "daa",   "sub",   "sbb",
+    "dec",   "neg",      "cmp",    "aas",     "das",   "mul",   "imul",
+    "aam",   "div",      "idiv",   "aad",     "cbw",   "cwd",
+
+    "not",   "and",      "test",   "or",      "xor",
+
+    "shl",   "shr",      "sar",    "rol",     "ror",   "rcl",   "rcr",
+
+    "movsb", "movsw",    "cmpsb",  "cmpsw",   "stosb", "stosw", "lodsb",
+    "lodsw", "scasb",    "scasw",  "rep",     "repnz",
+
+    "call",  "call far", "jmp",    "jmp far", "ret",   "retf",
+
+    "jo",    "jno",      "jb",     "jnb",     "jz",    "jnz",   "jbe",
+    "jnbe",  "js",       "jns",    "jp",      "jnp",   "jl",    "jnl",
+    "jle",   "jnle",     "loopnz", "loopz",   "loop",  "jcxz",
+
+    "int3",  "int",      "into",   "iret",
+
+    "hlt",   "cmc",      "clc",    "stc",     "cli",   "sti",   "cld",
+    "std",   "wait",     "lock",
+};
+
+const char *get_mnemonic_str(Mnemonic mnemonic) {
+  if (mnemonic >= 0) {
+    return mnemonic_strs[mnemonic];
+  }
+
+  switch (mnemonic) {
+  case _SEGMENT:
+    return "<SEGMENT OVERRIDE>";
+  case _IMMED:
+    return "<UNRESOLVED IMMEDIATE>";
+  case _SHIFT:
+    return "<UNRESOLVED SHIFT>";
+  case _GRP1:
+    return "<UNRESOLVED GRP1>";
+  case _GRP2:
+    return "<UNRESOLVED GRP2>";
+  case _ESC:
+    return "<ESC, UNIMPLEMENTED>";
+  case _NO_MNEMONIC:
+    return "<UNSET MNEMONIC>";
+  default:
+  }
+
+  fprintf(stderr,
+          "Invalid mnemonic can't be converted to string: %d.\nExiting.\n",
+          mnemonic);
+  exit(1);
+}
 
 const Mnemonic opcode_matrix[16][16] = {
     {ADD, ADD, ADD, ADD, ADD, ADD, PUSH, POP, OR, OR, OR, OR, OR, OR, PUSH,
@@ -260,6 +318,10 @@ const Mnemonic opcode_matrix[16][16] = {
      CLD, STD, _GRP2, _GRP2},
 };
 
+const Mnemonic immed_mnemonics[] = {
+    ADD, OR, ADC, SBB, AND, SUB, XOR, CMP,
+};
+
 const Mnemonic shift_mnemonics[] = {
     ROL, ROR, RCL, RCR, SHL, SHR, _NO_MNEMONIC, SAR,
 };
@@ -271,79 +333,6 @@ const Mnemonic grp1_mnemonics[] = {
 const Mnemonic grp2_mnemonics[] = {
     INC, DEC, CALL, CALL_FAR, JMP, JMP_FAR, PUSH, _NO_MNEMONIC,
 };
-
-const char *arithmetic_strs[] = {
-    "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp",
-};
-
-const char *conditional_transfer_strs[] = {
-    "jo", "jno", "jb", "jnb", "jz",  "jnz",  "jbe",    "jnbe",  "js",   "jns",
-    "jp", "jnp", "jl", "jnl", "jle", "jnle", "loopnz", "loopz", "loop", "jcxz",
-};
-
-const char *flag_transfer_strs[] = {"pushf", "popf", "sahf", "lahf"};
-
-const char *interrupt_strs[] = {"int3", "int", "into", "iret"};
-
-const char *uncategorised_mnemonic_strs[] = {
-    "mov",     "inc",   "dec",   "push",  "pop",   "call",  "call far", "jmp",
-    "jmp far", "xchg",  "in",    "out",   "xlat",  "lea",   "lds",      "les",
-    "daa",     "aaa",   "das",   "aas",   "cbw",   "cwd",   "test",     "not",
-    "neg",     "mul",   "imul",  "div",   "idiv",  "aam",   "aad",      "rol",
-    "ror",     "rcl",   "rcr",   "shl",   "shr",   "sar",   "movsb",    "movsw",
-    "cmpsb",   "cmpsw", "stosb", "stosw", "lodsb", "lodsw", "scasb",    "scasw",
-    "rep",     "repnz", "hlt",   "cmc",   "clc",   "stc",   "cli",      "sti",
-    "cld",     "std",   "wait",  "ret",   "retf",  "lock",
-};
-
-const char *get_mnemonic_str(Mnemonic mnemonic) {
-  if (mnemonic >= ADD && mnemonic <= CMP) {
-    return arithmetic_strs[mnemonic - ADD];
-  }
-
-  if (mnemonic >= JO && mnemonic <= JNLE) {
-    return conditional_transfer_strs[mnemonic - JO];
-  }
-
-  if (mnemonic >= LOOPNZ && mnemonic <= JCXZ) {
-    return conditional_transfer_strs[(mnemonic - LOOPNZ) + (JNLE - JO + 1)];
-  }
-
-  if (mnemonic >= PUSHF && mnemonic <= LAHF) {
-    return flag_transfer_strs[mnemonic - PUSHF];
-  }
-
-  if (mnemonic >= INT3 && mnemonic <= IRET) {
-    return interrupt_strs[mnemonic - INT3];
-  }
-
-  if (mnemonic >= MOV) {
-    return uncategorised_mnemonic_strs[mnemonic - MOV];
-  }
-
-  switch (mnemonic) {
-  case _SEGMENT:
-    return "<SEGMENT OVERRIDE>";
-  case _IMMED:
-    return "<UNRESOLVED IMMEDIATE>";
-  case _SHIFT:
-    return "<UNRESOLVED SHIFT>";
-  case _GRP1:
-    return "<UNRESOLVED GRP1>";
-  case _GRP2:
-    return "<UNRESOLVED GRP2>";
-  case _ESC:
-    return "<ESC, UNIMPLEMENTED>";
-  case _NO_MNEMONIC:
-    return "<UNSET MNEMONIC>";
-  default:
-  }
-
-  fprintf(stderr,
-          "Invalid mnemonic can't be converted to string: %d.\nExiting.\n",
-          mnemonic);
-  exit(1);
-}
 
 struct JumpTableArray {
   u16 table[JUMP_TABLE_MAX_LEN];
@@ -746,7 +735,7 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
     switch (instruction->mnemonic) {
     case _IMMED:
       immed_instruction = true;
-      instruction->mnemonic = (Mnemonic)op_bits;
+      instruction->mnemonic = immed_mnemonics[op_bits];
       break;
     case _SHIFT:
       shift_instruction = true;
@@ -1037,23 +1026,15 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     }
     break;
   case 4:
-    // instruction->mnemonic = (lo < 8) ? INC : DEC;
-    instruction->num_operands = 1;
-    instruction->dest = instruction->operands.reg;
-    field_values->reg = get_reg_value(lo % 8, 1);
-    return;
   case 5:
-    // instruction->mnemonic = (lo < 8) ? PUSH : POP;
     instruction->num_operands = 1;
     instruction->dest = instruction->operands.reg;
     field_values->reg = get_reg_value(lo % 8, 1);
     return;
   case 7:
     // conditional jumps
-    // instruction->mnemonic = (Mnemonic)first_byte;
     instruction->jump_mode = DIRECT_SHORT;
     instruction->num_operands = 1;
-    // These instructions have no fields so return directly
     return;
   case 8:
     instruction->has_mod_rm = true;
