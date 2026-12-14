@@ -437,8 +437,8 @@ void add_jump_offset(u16 offset) {
 // aren't tracked here.
 struct FieldStartPositions {
   i8 w_pos;
-  i8 d_pos;
-  i8 s_pos;
+  i8 d_pos; // only ever -1 or 1
+  i8 s_pos; // only ever -1 or 1
   i8 reg_pos;
 } DefaultFieldStartPositions = {
     // TODO: maybe make these all -1 by default to avoid confusion, even if it
@@ -506,11 +506,19 @@ typedef enum JumpMode {
   DIRECT_FAR,
 } JumpMode;
 
+typedef enum OperandType {
+  UNRESOLVED_OPERAND_TYPE = 0,
+  REGISTER_REG,
+  REGISTER_RM,
+  MEMORY_ADDRESS,
+  IMMEDIATE,
+  JUMP_LABEL,
+} OperandType;
+
 typedef struct Instruction {
   Mnemonic mnemonic;
   FieldStartPositions field_positions;
   bool has_mod_rm;
-  bool reg_mode;
   bool direct_addressing;
   u8 disp_bytes;
   u8 imm_bytes;
@@ -524,9 +532,8 @@ typedef struct Instruction {
   const char *explicit_size_str;
   FieldValues field_values;
   Operands operands;
-  // TODO: maybe figure out something more generic than dest/source
-  const char *dest;
-  const char *source;
+  const char *operand_asm_values[2];
+  OperandType operand_types[2];
 } Instruction;
 
 Instruction make_default_initialised_instruction() {
@@ -535,7 +542,6 @@ Instruction make_default_initialised_instruction() {
       .field_positions = DefaultFieldStartPositions,
       .field_values = DefaultFieldValues,
       .has_mod_rm = false,
-      .reg_mode = false,
       .direct_addressing = false,
       .disp_bytes = 0,
       .imm_bytes = 0,
@@ -554,8 +560,8 @@ Instruction make_default_initialised_instruction() {
               .imm = {0},
               .jump_data.label = {.dest_offset = 0, .inc = 0},
           },
-      .dest = NULL,
-      .source = NULL,
+      .operand_asm_values = {NULL, NULL},
+      .operand_types = {UNRESOLVED_OPERAND_TYPE, UNRESOLVED_OPERAND_TYPE},
   };
 }
 
@@ -574,7 +580,6 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "  rm_str:            '%s', %p\n"
           "  disp:               %hu\n"
           "  imm:                %hu\n"
-          "  reg_mode:           %d\n"
           "  has_mod_rm:         %d\n"
           "  direct_addressing:  %d\n"
           "  disp_bytes:         %hhu\n"
@@ -593,8 +598,12 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "    label:\n"
           "      dest_offset:    %hu\n"
           "      inc:            %hd\n"
-          "  dest:               '%s', %p\n"
-          "  source:             '%s', %p\n"
+          "  operand_asm_values:\n"
+          "    [0]:               '%s', %p\n"
+          "    [1]:               '%s', %p\n"
+          "  operand_types:\n"
+          "    [0]:               %d\n"
+          "    [1]:               %d\n"
           "}\n",
           instruction->offset, get_mnemonic_str(instruction->mnemonic),
           instruction->mnemonic, instruction->mnemonic,
@@ -611,58 +620,57 @@ void fprint_instruction_debug(FILE *__restrict __stream,
               ? instruction->field_values.rm_str
               : 0,
           instruction->field_values.disp, instruction->field_values.imm,
-          instruction->reg_mode, instruction->has_mod_rm,
-          instruction->direct_addressing, instruction->disp_bytes,
-          instruction->imm_bytes, instruction->needs_immediate,
-          instruction->reg_is_sr, instruction->explicit_size_mode,
-          instruction->explicit_size_str, instruction->jump_mode,
-          get_reg_str(instruction->segment_prefix), instruction->num_operands,
-          instruction->operands.reg, instruction->operands.reg,
-          instruction->operands.mem, instruction->operands.mem,
-          instruction->operands.imm, instruction->operands.imm,
+          instruction->has_mod_rm, instruction->direct_addressing,
+          instruction->disp_bytes, instruction->imm_bytes,
+          instruction->needs_immediate, instruction->reg_is_sr,
+          instruction->explicit_size_mode, instruction->explicit_size_str,
+          instruction->jump_mode, get_reg_str(instruction->segment_prefix),
+          instruction->num_operands, instruction->operands.reg,
+          instruction->operands.reg, instruction->operands.mem,
+          instruction->operands.mem, instruction->operands.imm,
+          instruction->operands.imm,
           instruction->operands.jump_data.label.dest_offset,
           instruction->operands.jump_data.label.inc,
-          (instruction->dest != NULL) ? instruction->dest : "<NULL>",
-          (instruction->dest != NULL) ? instruction->dest : 0,
-          (instruction->source != NULL) ? instruction->source : "<NULL>",
-          (instruction->source != NULL) ? instruction->source : 0);
+          (instruction->operand_asm_values[0] != NULL)
+              ? instruction->operand_asm_values[0]
+              : "<NULL>",
+          (instruction->operand_asm_values[0] != NULL)
+              ? instruction->operand_asm_values[0]
+              : 0,
+          (instruction->operand_asm_values[1] != NULL)
+              ? instruction->operand_asm_values[1]
+              : "<NULL>",
+          (instruction->operand_asm_values[1] != NULL)
+              ? instruction->operand_asm_values[1]
+              : 0,
+          instruction->operand_types[0], instruction->operand_types[1]);
 }
 
 void snprint_instruction_asm(char *__restrict __s, size_t __maxlen,
                              Instruction *instruction) {
-  switch (instruction->num_operands) {
-  case 0:
+  if (instruction->num_operands == 0 ||
+      (instruction->jump_mode == DIRECT_SHORT ||
+       instruction->jump_mode == DIRECT_NEAR)) {
     snprintf(__s, __maxlen, "%s", get_mnemonic_str(instruction->mnemonic));
     return;
-  case 1:
-    switch (instruction->jump_mode) {
-    case DIRECT_SHORT:
-    case DIRECT_NEAR:
-      // label has to be determined later
-      snprintf(__s, __maxlen, "%s", get_mnemonic_str(instruction->mnemonic));
-      break;
-    case DIRECT_FAR:
+  }
+
+  if (instruction->num_operands == 1) {
+    if (instruction->jump_mode == DIRECT_FAR) {
       snprintf(__s, __maxlen, "%s %hu:%hu",
                get_mnemonic_str(instruction->mnemonic),
                instruction->operands.jump_data.far_addr.new_cs,
                instruction->operands.jump_data.far_addr.new_ip);
-      break;
-    default:
+    } else {
       snprintf(__s, __maxlen, "%s %s", get_mnemonic_str(instruction->mnemonic),
-               instruction->dest);
+               instruction->operand_asm_values[0]);
     }
     return;
-  case 2:
-    snprintf(__s, __maxlen, "%s %s, %s",
-             get_mnemonic_str(instruction->mnemonic), instruction->dest,
-             instruction->source);
-    return;
   }
-  fprintf(stderr,
-          "Can't write ASM for instruction; invalid number of operands: "
-          "%d.\nExiting.\n",
-          instruction->num_operands);
-  exit(1);
+
+  snprintf(__s, __maxlen, "%s %s, %s", get_mnemonic_str(instruction->mnemonic),
+           instruction->operand_asm_values[0],
+           instruction->operand_asm_values[1]);
 }
 
 // TODO: stop with this nonsense. Lets read the entire file into memory.
@@ -751,6 +759,7 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   bit w = instruction->field_values.w;
 
   u8 mod = (second_byte & 0b11000000) >> 6;
+  u8 reg_or_op_bits = (second_byte & 0b00111000) >> 3;
   u8 rm = second_byte & 0b00000111;
   instruction->field_values.mod = mod;
   instruction->field_values.rm = rm;
@@ -762,60 +771,53 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   bool grp1_instruction = false;
 
   if (has_reg_field) {
-    instruction->field_values.reg = get_reg_value(
-        extract_bits(second_byte, 3,
-                     (u8)instruction->field_positions.reg_pos - 8),
-        w, instruction->reg_is_sr);
+    instruction->field_values.reg =
+        get_reg_value(reg_or_op_bits, w, instruction->reg_is_sr);
   }
 
   if (instruction->mnemonic < _NO_MNEMONIC) {
     has_op_bits = true;
-    u8 op_bits = (second_byte & 0b00111000) >> 3;
     switch (instruction->mnemonic) {
     case _IMMED:
       immed_instruction = true;
-      instruction->mnemonic = immed_mnemonics[op_bits];
+      instruction->mnemonic = immed_mnemonics[reg_or_op_bits];
       break;
     case _SHIFT:
       shift_instruction = true;
-      instruction->mnemonic = shift_mnemonics[op_bits];
+      instruction->mnemonic = shift_mnemonics[reg_or_op_bits];
       break;
     case _GRP1:
       grp1_instruction = true;
-      instruction->mnemonic = grp1_mnemonics[op_bits];
+      instruction->mnemonic = grp1_mnemonics[reg_or_op_bits];
       if (instruction->mnemonic == TEST) {
         instruction->num_operands = 2;
         instruction->needs_immediate = true;
         instruction->imm_bytes = (u8)w + 1;
-        instruction->source = instruction->operands.imm;
+        instruction->operand_types[1] = IMMEDIATE;
       }
       break;
     case _GRP2:
-      instruction->mnemonic = grp2_mnemonics[op_bits];
+      instruction->mnemonic = grp2_mnemonics[reg_or_op_bits];
       break;
     default:
     }
-    instruction->dest = instruction->operands.mem;
+    instruction->operand_types[0] = MEMORY_ADDRESS;
   }
 
   if (mod == 0b11) {
     instruction->field_values.rm_str = get_reg_str(get_reg_value(rm, w, false));
 
     if (has_op_bits) {
-      instruction->dest = instruction->field_values.rm_str;
-      if (instruction->source == &instruction->operands.reg[0]) {
-        instruction->reg_mode = true;
-      }
+      instruction->operand_types[0] = REGISTER_RM;
       return;
     }
 
-    instruction->reg_mode = true;
     if (instruction->field_values.d) {
-      instruction->dest = instruction->operands.reg;
-      instruction->source = instruction->field_values.rm_str;
+      instruction->operand_types[0] = REGISTER_REG;
+      instruction->operand_types[1] = REGISTER_RM;
     } else {
-      instruction->dest = instruction->field_values.rm_str;
-      instruction->source = instruction->operands.reg;
+      instruction->operand_types[0] = REGISTER_RM;
+      instruction->operand_types[1] = REGISTER_REG;
     }
     return;
   }
@@ -829,12 +831,21 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   if (mod == 0b00 && rm == 0b110) {
     instruction->disp_bytes = 2;
     instruction->direct_addressing = true;
-    return;
+  } else {
+    instruction->field_values.rm_str = e_addr_bases[rm];
+    instruction->disp_bytes = mod;
   }
 
-  instruction->field_values.rm_str = e_addr_bases[rm];
-  instruction->disp_bytes = mod;
-  return;
+  // This is just for classic mod-reg-r/m
+  if (has_reg_field) {
+    if (instruction->field_values.d) {
+      instruction->operand_types[0] = REGISTER_REG;
+      instruction->operand_types[1] = MEMORY_ADDRESS;
+    } else {
+      instruction->operand_types[0] = MEMORY_ADDRESS;
+      instruction->operand_types[1] = REGISTER_REG;
+    }
+  }
 }
 
 void decode_operands(FILE *fp, u16 *byte_index, Instruction *instruction) {
@@ -873,30 +884,43 @@ void decode_operands(FILE *fp, u16 *byte_index, Instruction *instruction) {
 
   FieldValues *field_values = &(instruction->field_values);
 
+  for (size_t i = 0; i < instruction->num_operands; i++) {
+    if (instruction->operand_types[i] == UNRESOLVED_OPERAND_TYPE) {
+      fprintf(stderr, "Unresolved operand type for operand %lu. \nExiting.\n",
+              i + 1);
+      exit(1);
+    }
+  }
+
   if (field_values->reg != _NO_REG) {
     snprintf(operands->reg, 16, "%s", get_reg_str(field_values->reg));
   }
 
-  if (instruction->num_operands == 1 &&
-      (instruction->dest == &operands->reg[0] ||
-       instruction->dest == &field_values->rm_str[0])) {
-    return;
+  for (size_t i = 0; i < instruction->num_operands; i++) {
+    switch (instruction->operand_types[i]) {
+    case REGISTER_REG:
+      instruction->operand_asm_values[i] = operands->reg;
+      break;
+    case REGISTER_RM:
+      instruction->operand_asm_values[i] = field_values->rm_str;
+      break;
+    case MEMORY_ADDRESS:
+      instruction->operand_asm_values[i] = operands->mem;
+      break;
+    case IMMEDIATE:
+      instruction->operand_asm_values[i] = operands->imm;
+      break;
+    default:
+    }
   }
 
-  // For 2-operand instructions, here are all the possibilities:
-  // 1. reg <-> reg
-  // 2. reg <-> mem (effective address, displacement)
-  // 3. reg <-> mem (effective address, no displacement)
-  // 4. reg <-> mem (direct address, displacement (mod=00, r/m=110))
-  // 5. reg <-> mem (direct address, immediate)
-  // 6. imm --> reg
-  // 7. imm --> mem (effective address, displacement)
-  // 8. imm --> mem (effective address, no displacement)
-  // 9. imm --> mem (direct address, displacement (mod=00, r/m=110))
+  bool dest_is_reg = (instruction->operand_types[0] == REGISTER_REG ||
+                      instruction->operand_types[0] == REGISTER_RM);
+  bool source_is_reg = (instruction->operand_types[1] == REGISTER_REG ||
+                        instruction->operand_types[1] == REGISTER_RM);
 
-  // Case 1: reg <-> reg
-  if (instruction->reg_mode) {
-    // source/dest already set in decode_mod_rm
+  // We've resolved all register operands, so we can return early.
+  if (dest_is_reg && (instruction->num_operands == 1 || source_is_reg)) {
     return;
   }
 
@@ -920,61 +944,34 @@ void decode_operands(FILE *fp, u16 *byte_index, Instruction *instruction) {
     break;
   }
 
-  bool source_is_imm = instruction->source == &operands->imm[0];
-  bool dest_is_imm = instruction->dest == &operands->imm[0];
-  bool source_or_dest_is_imm = source_is_imm || dest_is_imm;
+  bool dest_is_imm = instruction->operand_types[0] == IMMEDIATE;
+  bool source_is_imm = instruction->operand_types[1] == IMMEDIATE;
 
-  // Case 6: imm -> reg
-  if (source_is_imm && instruction->dest != &operands->mem[0]) {
-    snprintf(operands->imm, 31, "%hu", field_values->imm);
-    return;
-  }
-
-  // Now one of the operands is definitely a memory address
-  format_mem_addr_str(instruction);
-
-  if (instruction->explicit_size_mode == ON_IMMEDIATE) {
-    snprintf(operands->imm, 31, "%s %hu", instruction->explicit_size_str,
-             field_values->imm);
-    return;
-  } else if (instruction->explicit_size_mode == ON_MEM_ADDR && source_is_imm) {
-    snprintf(operands->imm, 31, "%hu", field_values->imm);
-    return;
-  }
-
-  // dest can be imm for OUT instructions
-  if (source_or_dest_is_imm) {
-    snprintf(operands->imm, 31, "%hu", field_values->imm);
-  }
-
-  if (instruction->num_operands == 1 &&
-      instruction->dest == &operands->mem[0]) {
-    return;
-  }
-
-  // Cases 2-5 are reg <-> mem
-  if (!source_or_dest_is_imm) {
-    // if D is 1 then REG is the destination, otherwise it is the source
-    if (field_values->d) {
-      instruction->dest = operands->reg;
-      instruction->source = operands->mem;
+  if (source_is_imm || dest_is_imm) {
+    if (instruction->explicit_size_mode == ON_IMMEDIATE) {
+      snprintf(operands->imm, 31, "%s %hu", instruction->explicit_size_str,
+               field_values->imm);
     } else {
-      instruction->dest = operands->mem;
-      instruction->source = operands->reg;
+      snprintf(operands->imm, 31, "%hu", field_values->imm);
     }
   }
 
-  // TODO: should actually try and check that:
-  // a) dest and source point to something (based on the number of operands)
-  // b) the things they point to are not empty
+  // Now we've handled any immediate operand.
+  // If we don't have any memory operand to handle, we can return.
+  if (instruction->operand_types[0] != MEMORY_ADDRESS &&
+      instruction->operand_types[1] != MEMORY_ADDRESS) {
+    return;
+  }
+
+  format_mem_addr_str(instruction);
 }
 
 // Helper function for common arithmetic imm -> accumulator instructions
 void set_arithmetic_imm_to_acc_settings(Instruction *instruction) {
   instruction->field_values.reg = _ACC;
   instruction->needs_immediate = true;
-  instruction->source = instruction->operands.imm;
-  instruction->dest = instruction->operands.reg;
+  instruction->operand_types[0] = REGISTER_REG;
+  instruction->operand_types[1] = IMMEDIATE;
   instruction->field_positions.d_pos = -1;
   instruction->field_positions.reg_pos = -1;
 }
@@ -1014,38 +1011,31 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 0:
   case 1:
     if (lo_mod8 >= 6) {
-      instruction->dest = instruction->operands.reg;
+      instruction->operand_types[0] = REGISTER_REG;
       if (hi % 2 == 0) {
         field_values->reg = (lo < 8) ? ES : CS;
       } else {
         field_values->reg = (lo < 8) ? SS : DS;
       }
-      return;
-    }
-    if (lo_mod8 >= 4) {
+    } else if (lo_mod8 == 4 || lo_mod8 == 5) {
       set_arithmetic_imm_to_acc_settings(instruction);
     }
     break;
   case 2:
   case 3:
-    if (lo_mod8 >= 6) {
-      if (lo_mod8 == 6) {
-        if (hi % 2 == 0) {
-          instruction->segment_prefix = (lo == 6) ? ES : CS;
-        } else {
-          instruction->segment_prefix = (lo == 6) ? SS : DS;
-        }
+    if (lo_mod8 == 6) {
+      if (hi % 2 == 0) {
+        instruction->segment_prefix = (lo == 6) ? ES : CS;
+      } else {
+        instruction->segment_prefix = (lo == 6) ? SS : DS;
       }
-      return;
-    }
-
-    if (lo_mod8 >= 4) {
+    } else if (lo_mod8 == 4 || lo_mod8 == 5) {
       set_arithmetic_imm_to_acc_settings(instruction);
     }
     break;
   case 4:
   case 5:
-    instruction->dest = instruction->operands.reg;
+    instruction->operand_types[0] = REGISTER_REG;
     field_values->reg = get_reg_value(lo % 8, 1, false);
     return;
   case 7:
@@ -1056,7 +1046,7 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     if (lo < 4) {
       // immediate -> reg/mem
       instruction->needs_immediate = true;
-      instruction->source = instruction->operands.imm;
+      instruction->operand_types[1] = IMMEDIATE;
       field_positions->d_pos = -1;
       field_positions->s_pos = 1; // not true for the logic ops (AND/OR/XOR)
       field_positions->reg_pos = -1;
@@ -1066,7 +1056,7 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       field_values->w = 1; // no W bit, but lea only operates on 16-bit values
       field_values->d = 1; // no D bit, but lea only loads into registers
     } else if (lo == 0xF) {
-      instruction->dest = instruction->operands.mem;
+      instruction->operand_types[0] = MEMORY_ADDRESS;
       field_positions->w_pos = -1;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
@@ -1079,9 +1069,8 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       // xchg accumulator, reg
       field_values->reg = get_reg_value(lo % 8, 1, false);
       field_values->rm_str = get_reg_str(AX);
-      instruction->reg_mode = true;
-      instruction->dest = field_values->rm_str;
-      instruction->source = instruction->operands.reg;
+      instruction->operand_types[0] = REGISTER_RM;
+      instruction->operand_types[1] = REGISTER_REG;
     } else if (lo == 0xA) {
       instruction->jump_mode = DIRECT_FAR;
     }
@@ -1094,18 +1083,24 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       instruction->direct_addressing = true;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
-      field_values->d = (lo < 2) ? 1 : 0;
+      if (lo < 2) {
+        field_values->d = 1;
+        instruction->operand_types[0] = REGISTER_REG;
+        instruction->operand_types[1] = MEMORY_ADDRESS;
+      } else {
+        field_values->d = 0;
+        instruction->operand_types[0] = MEMORY_ADDRESS;
+        instruction->operand_types[1] = REGISTER_REG;
+      }
     } else if (lo == 8 || lo == 9) {
       set_arithmetic_imm_to_acc_settings(instruction);
-    } else {
-      return;
     }
     break;
   case 0xB:
     // immediate -> reg
     instruction->needs_immediate = true;
-    instruction->source = instruction->operands.imm;
-    instruction->dest = instruction->operands.reg;
+    instruction->operand_types[0] = REGISTER_REG;
+    instruction->operand_types[1] = IMMEDIATE;
     field_positions->w_pos = 3;
     field_positions->d_pos = -1;
     field_positions->reg_pos = 0;
@@ -1127,12 +1122,12 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
 
       if (lo == 6 || lo == 7) {
         // immediate -> mem
-        instruction->source = instruction->operands.imm;
-        instruction->dest = instruction->operands.mem;
+        instruction->operand_types[0] = MEMORY_ADDRESS;
+        instruction->operand_types[1] = IMMEDIATE;
         instruction->explicit_size_mode = ON_IMMEDIATE;
       } else {
         instruction->imm_bytes = (lo == 2 || lo == 0xA) ? 2 : 1;
-        instruction->dest = instruction->operands.imm;
+        instruction->operand_types[0] = IMMEDIATE;
         field_positions->w_pos = -1;
       }
     }
@@ -1142,13 +1137,10 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       // shifts
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
-    } else {
-      if (lo < 6) {
-        // AAM/AAD
-        // these instructions have no fields but have a two-byte encoding...
-        get_next_byte(fp, byte_index, "second byte of AAM/AAD");
-      }
-      return;
+    } else if (lo < 6) {
+      // AAM/AAD
+      // these instructions have no fields but have a two-byte encoding...
+      get_next_byte(fp, byte_index, "second byte of AAM/AAD");
     }
     break;
   case 0xE:
@@ -1171,21 +1163,18 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
 
     if (lo >= 0xC) {
       field_values->rm_str = get_reg_str(DX);
-      instruction->reg_mode = 1;
     } else {
       instruction->imm_bytes = 1;
     }
 
     if (lo_mod8 < 6) {
       // IN
-      instruction->dest = instruction->operands.reg;
-      instruction->source =
-          (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
+      instruction->operand_types[0] = REGISTER_REG;
+      instruction->operand_types[1] = (lo >= 0xC) ? REGISTER_RM : IMMEDIATE;
     } else {
       // OUT
-      instruction->source = instruction->operands.reg;
-      instruction->dest =
-          (lo >= 0xC) ? field_values->rm_str : instruction->operands.imm;
+      instruction->operand_types[0] = (lo >= 0xC) ? REGISTER_RM : IMMEDIATE;
+      instruction->operand_types[1] = REGISTER_REG;
     }
     break;
   case 0xF:
@@ -1196,10 +1185,14 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
         field_positions->w_pos = -1;
         field_values->w = 1;
       }
-    } else {
-      return;
     }
     break;
+  }
+
+  if (!(instruction->has_mod_rm || field_positions->w_pos >= 0 ||
+        field_positions->d_pos >= 0 || field_positions->s_pos >= 0 ||
+        field_positions->reg_pos >= 0)) {
+    return;
   }
 
   if (field_positions->s_pos >= 0) {
@@ -1232,10 +1225,10 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     bit v = (bit)extract_bits(first_byte, 1, 1);
     if (v) {
       field_values->reg = CL;
-      instruction->source = instruction->operands.reg;
+      instruction->operand_types[1] = REGISTER_REG;
     } else {
-      instruction->source = instruction->operands.imm;
       field_values->imm = 1;
+      instruction->operand_types[1] = IMMEDIATE;
     }
   }
 
