@@ -60,11 +60,14 @@ const char *register_names[] = {
 const char *e_addr_bases[] = {"bx + si", "bx + di", "bp + si", "bp + di",
                               "si",      "di",      "bp",      "bx"};
 
-Reg get_reg_value(u8 reg_raw, bit w) {
+Reg get_reg_value(u8 reg_raw, bit w, bool is_sr) {
   { // assertions
     assert(reg_raw >= AL && "reg is too small");
     assert(reg_raw <= BH && "reg is too big");
-    assert((w == 0 || w == 1) && "w is not 0 or 1");
+  }
+
+  if (is_sr) {
+    return ES + reg_raw;
   }
   return (Reg)(reg_raw + (w * 8));
 }
@@ -436,12 +439,14 @@ struct FieldStartPositions {
   i8 w_pos;
   i8 d_pos;
   i8 s_pos;
-  i8 v_pos;
   i8 reg_pos;
 } DefaultFieldStartPositions = {
     // TODO: maybe make these all -1 by default to avoid confusion, even if it
     // requires slightly more work
-    .w_pos = 0, .d_pos = 1, .s_pos = -1, .v_pos = -1, .reg_pos = 3 + 8,
+    .w_pos = 0,
+    .d_pos = 1,
+    .s_pos = -1,
+    .reg_pos = 3 + 8,
 };
 typedef struct FieldStartPositions FieldStartPositions;
 
@@ -449,7 +454,6 @@ struct FieldValues {
   bit w;
   bit d;
   bit s;
-  bit v;
   u8 mod;
   u8 rm;
   Reg reg;
@@ -460,7 +464,6 @@ struct FieldValues {
     .w = 0,
     .d = 0,
     .s = 0,
-    .v = 0,
     .mod = 0,
     .reg = _NO_REG,
     .rm = 0,
@@ -565,7 +568,6 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           "  w:                  %#b, %hd\n"
           "  d:                  %#b, %hd\n"
           "  s:                  %#b, %hd\n"
-          "  v:                  %#b, %hd\n"
           "  reg:                %s, %hd\n"
           "  mod:                0b%02b\n"
           "  rm:                 0b%03b\n"
@@ -599,7 +601,6 @@ void fprint_instruction_debug(FILE *__restrict __stream,
           instruction->field_values.w, instruction->field_positions.w_pos,
           instruction->field_values.d, instruction->field_positions.d_pos,
           instruction->field_values.s, instruction->field_positions.s_pos,
-          instruction->field_values.v, instruction->field_positions.v_pos,
           get_reg_str(instruction->field_values.reg),
           instruction->field_positions.reg_pos, instruction->field_values.mod,
           instruction->field_values.rm,
@@ -691,14 +692,14 @@ u16 get_next_word(FILE *fp, u16 *byte_index, const char *decode_desc) {
   return result;
 }
 
-u16 extract_bits(u16 all_bits, u8 num_bits, u8 start_pos) {
+u8 extract_bits(u8 bitfield, u8 num_bits, u8 start_pos) {
   assert(num_bits > 0);
-  assert((start_pos + num_bits - 1) < 16);
-  u16 mask = 1;
+  assert((start_pos + num_bits - 1) < 8);
+  u8 mask = 1;
   while (--num_bits) {
-    mask = (u16)(mask << 1) + 1;
+    mask = (u8)(mask << 1) + 1;
   }
-  return (all_bits & (mask << start_pos)) >> start_pos;
+  return (bitfield & (mask << start_pos)) >> start_pos;
 }
 
 // Effective address options:
@@ -746,7 +747,6 @@ void format_mem_addr_str(Instruction *instruction) {
   }
 }
 
-// Assumes REG field already decoded, if it exists
 void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   bit w = instruction->field_values.w;
 
@@ -755,10 +755,18 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   instruction->field_values.mod = mod;
   instruction->field_values.rm = rm;
 
+  bool has_reg_field = instruction->field_positions.reg_pos >= 8;
   bool has_op_bits = false;
   bool immed_instruction = false;
   bool shift_instruction = false;
   bool grp1_instruction = false;
+
+  if (has_reg_field) {
+    instruction->field_values.reg = get_reg_value(
+        extract_bits(second_byte, 3,
+                     (u8)instruction->field_positions.reg_pos - 8),
+        w, instruction->reg_is_sr);
+  }
 
   if (instruction->mnemonic < _NO_MNEMONIC) {
     has_op_bits = true;
@@ -791,7 +799,7 @@ void decode_mod_rm(u8 second_byte, Instruction *instruction) {
   }
 
   if (mod == 0b11) {
-    instruction->field_values.rm_str = get_reg_str(get_reg_value(rm, w));
+    instruction->field_values.rm_str = get_reg_str(get_reg_value(rm, w, false));
 
     if (has_op_bits) {
       instruction->dest = instruction->field_values.rm_str;
@@ -1038,7 +1046,7 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 4:
   case 5:
     instruction->dest = instruction->operands.reg;
-    field_values->reg = get_reg_value(lo % 8, 1);
+    field_values->reg = get_reg_value(lo % 8, 1, false);
     return;
   case 7:
     // conditional jumps
@@ -1069,7 +1077,7 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 9:
     if (lo < 8) {
       // xchg accumulator, reg
-      field_values->reg = get_reg_value(lo % 8, 1);
+      field_values->reg = get_reg_value(lo % 8, 1, false);
       field_values->rm_str = get_reg_str(AX);
       instruction->reg_mode = true;
       instruction->dest = field_values->rm_str;
@@ -1133,7 +1141,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     if (lo < 4) {
       // shifts
       field_positions->d_pos = -1;
-      field_positions->v_pos = 1;
       field_positions->reg_pos = -1;
     } else {
       if (lo < 6) {
@@ -1195,35 +1202,14 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     break;
   }
 
-  // Part 2: optional second byte, get field values
-  fprintf(stderr, "Instruction after decoding first byte: ");
-  fprint_instruction_debug(stderr, instruction);
-
-  u8 second_byte = 0;
-  bool need_second_byte =
-      (instruction->has_mod_rm) ||
-      (field_positions->w_pos > 7 || field_positions->d_pos > 7 ||
-       field_positions->s_pos > 7 || field_positions->v_pos > 7 ||
-       field_positions->reg_pos > 7);
-
-  if (need_second_byte) {
-    // TODO: somehow specify errors better - maybe generate a description from
-    // Instruction?
-    second_byte =
-        get_next_byte(fp, byte_index, "second byte of an instruction");
-  }
-
-  // second byte (or 0) then first byte
-  u16 search_bits = (u16)(second_byte << 8) + first_byte;
-
   if (field_positions->s_pos >= 0) {
     field_values->s =
-        (bit)extract_bits(search_bits, 1, (u8)field_positions->s_pos);
+        (bit)extract_bits(first_byte, 1, (u8)field_positions->s_pos);
   }
 
   if (field_positions->w_pos >= 0) {
     field_values->w =
-        (bit)extract_bits(search_bits, 1, (u8)field_positions->w_pos);
+        (bit)extract_bits(first_byte, 1, (u8)field_positions->w_pos);
 
     if (instruction->needs_immediate) {
       if (field_values->w && (field_positions->s_pos >= 0 && field_values->s)) {
@@ -1238,14 +1224,13 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
 
   if (field_positions->d_pos >= 0) {
     field_values->d =
-        (bit)extract_bits(search_bits, 1, (u8)field_positions->d_pos);
+        (bit)extract_bits(first_byte, 1, (u8)field_positions->d_pos);
   }
 
-  if (field_positions->v_pos >= 0) {
+  if (instruction->mnemonic == _SHIFT) {
     // For _SHIFT instructions
-    field_values->v =
-        (bit)extract_bits(search_bits, 1, (u8)field_positions->v_pos);
-    if (field_values->v) {
+    bit v = (bit)extract_bits(first_byte, 1, 1);
+    if (v) {
       field_values->reg = CL;
       instruction->source = instruction->operands.reg;
     } else {
@@ -1254,15 +1239,10 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     }
   }
 
-  if (field_positions->reg_pos >= 0) {
-    if (instruction->reg_is_sr) {
-      field_values->reg =
-          ES + (u8)extract_bits(search_bits, 2, (u8)field_positions->reg_pos);
-    } else {
-      field_values->reg = get_reg_value(
-          (u8)extract_bits(search_bits, 3, (u8)field_positions->reg_pos),
-          field_values->w);
-    }
+  if (field_positions->reg_pos >= 0 && field_positions->reg_pos < 8) {
+    field_values->reg = get_reg_value(
+        (u8)extract_bits(first_byte, 3, (u8)field_positions->reg_pos),
+        field_values->w, instruction->reg_is_sr);
   }
 
   // There are several cases where we need an explicit "byte" or "word"
@@ -1302,8 +1282,14 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     field_values->reg = acc;
   }
 
+  fprintf(stderr, "Instruction after decoding first byte: ");
+  fprint_instruction_debug(stderr, instruction);
+
   // mod and r/m are always together
   if (instruction->has_mod_rm) {
+    u8 second_byte =
+        get_next_byte(fp, byte_index, "second byte of an instruction");
+
     decode_mod_rm(second_byte, instruction);
   }
 }
