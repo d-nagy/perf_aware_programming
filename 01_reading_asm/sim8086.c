@@ -337,6 +337,25 @@ const bool mod_rm_matrix[16][16] = {
     {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1},
 };
 
+const u8 num_operands_matrix[16][16] = {
+    {2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 1, 0},
+    {2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1},
+    {2, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 2, 0, 0},
+    {2, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 2, 0, 0},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+    {0},
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+    {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1},
+    {2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 1, 0, 0, 0, 0, 0},
+    {2, 2, 2, 2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0},
+    {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+    {0, 0, 1, 0, 2, 2, 2, 2, 0, 0, 1, 0, 0, 1, 0, 0},
+    {2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2},
+    {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1},
+};
+
 const Mnemonic immed_mnemonics[] = {
     ADD, OR, ADC, SBB, AND, SUB, XOR, CMP,
 };
@@ -981,12 +1000,12 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   }
 
   instruction->has_mod_rm = mod_rm_matrix[hi][lo];
+  instruction->num_operands = num_operands_matrix[hi][lo];
 
   switch (hi) {
   case 0:
   case 1:
     if (lo_mod8 >= 6) {
-      instruction->num_operands = 1;
       instruction->dest = instruction->operands.reg;
       if (hi % 2 == 0) {
         field_values->reg = (lo < 8) ? ES : CS;
@@ -1002,7 +1021,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 2:
   case 3:
     if (lo_mod8 >= 6) {
-      instruction->num_operands = 0;
       if (lo_mod8 == 6) {
         if (hi % 2 == 0) {
           instruction->segment_prefix = (lo == 6) ? ES : CS;
@@ -1019,14 +1037,12 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     break;
   case 4:
   case 5:
-    instruction->num_operands = 1;
     instruction->dest = instruction->operands.reg;
     field_values->reg = get_reg_value(lo % 8, 1);
     return;
   case 7:
     // conditional jumps
     instruction->jump_mode = DIRECT_SHORT;
-    instruction->num_operands = 1;
     return;
   case 8:
     if (lo < 4) {
@@ -1042,7 +1058,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       field_values->w = 1; // no W bit, but lea only operates on 16-bit values
       field_values->d = 1; // no D bit, but lea only loads into registers
     } else if (lo == 0xF) {
-      instruction->num_operands = 1;
       instruction->dest = instruction->operands.mem;
       field_positions->w_pos = -1;
       field_positions->d_pos = -1;
@@ -1059,16 +1074,10 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       instruction->reg_mode = true;
       instruction->dest = field_values->rm_str;
       instruction->source = instruction->operands.reg;
-      return;
     } else if (lo == 0xA) {
       instruction->jump_mode = DIRECT_FAR;
-      instruction->num_operands = 1;
-      return;
-    } else {
-      instruction->num_operands = 0;
-      return;
     }
-    break;
+    return;
   case 0xA:
     if (lo < 4) {
       // mem <-> accumulator
@@ -1081,7 +1090,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     } else if (lo == 8 || lo == 9) {
       set_arithmetic_imm_to_acc_settings(instruction);
     } else {
-      instruction->num_operands = 0;
       return;
     }
     break;
@@ -1096,7 +1104,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     break;
   case 0xC:
     if (lo == 3 || lo == 0xB || lo == 0xC || lo >= 0xE) {
-      instruction->num_operands = 0;
       return;
     }
 
@@ -1116,7 +1123,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
         instruction->dest = instruction->operands.mem;
         instruction->explicit_size_mode = ON_IMMEDIATE;
       } else {
-        instruction->num_operands = 1;
         instruction->imm_bytes = (lo == 2 || lo == 0xA) ? 2 : 1;
         instruction->dest = instruction->operands.imm;
         field_positions->w_pos = -1;
@@ -1130,7 +1136,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
       field_positions->v_pos = 1;
       field_positions->reg_pos = -1;
     } else {
-      instruction->num_operands = 0;
       if (lo < 6) {
         // AAM/AAD
         // these instructions have no fields but have a two-byte encoding...
@@ -1142,7 +1147,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
   case 0xE:
     if (lo_mod8 < 4) {
       // Conditional jumps, JMP, CALL
-      instruction->num_operands = 1;
       if (lo < 4 || lo == 0xB) {
         instruction->jump_mode = DIRECT_SHORT;
       } else if (lo == 0xA) {
@@ -1179,7 +1183,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
     break;
   case 0xF:
     if (lo_mod8 == 6 || lo_mod8 == 7) {
-      instruction->num_operands = 1;
       field_positions->d_pos = -1;
       field_positions->reg_pos = -1;
       if (lo == 0xF) {
@@ -1187,7 +1190,6 @@ void decode_opcode(FILE *fp, u16 *byte_index, u8 first_byte,
         field_values->w = 1;
       }
     } else {
-      instruction->num_operands = 0;
       return;
     }
     break;
